@@ -170,7 +170,9 @@ function bindWorkspaceDrop(row, workspace) {
   row.addEventListener("drop", (event) => {
     event.preventDefault();
     row.classList.remove("drop-target");
-    const raw = event.dataTransfer?.getData("application/x-claude-session");
+    const raw =
+      event.dataTransfer?.getData("application/x-claude-session") ||
+      event.dataTransfer?.getData("text/plain");
     if (!raw) return;
     let payload;
     try {
@@ -259,6 +261,13 @@ async function moveSessionTo(payload, workspace) {
   }
   if (liveTabForSession(sessionId)) {
     setStatus("Açık oturum taşınamaz; önce sekmeyi kapat.");
+    return;
+  }
+  const unlinked = tabList().some(
+    (tab) => !tab.ended && tab.workspacePath === sourceWorkspace && !tab.resumeId
+  );
+  if (unlinked) {
+    setStatus("Bu workspace'te henüz session dosyasına bağlanmamış açık oturum var.");
     return;
   }
 
@@ -479,11 +488,9 @@ function renderSessions() {
         title: session.title,
       };
       event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData(
-        "application/x-claude-session",
-        JSON.stringify(payload)
-      );
-      event.dataTransfer.setData("text/plain", session.title || session.id);
+      const serialized = JSON.stringify(payload);
+      event.dataTransfer.setData("application/x-claude-session", serialized);
+      event.dataTransfer.setData("text/plain", serialized);
       item.classList.add("dragging");
     });
     item.addEventListener("dragend", () => item.classList.remove("dragging"));
@@ -1030,6 +1037,11 @@ async function bindEvents() {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeFileModal();
+  });
+  document.addEventListener("dragend", () => {
+    document.querySelectorAll(".drop-target").forEach((element) => {
+      element.classList.remove("drop-target");
+    });
   });
 
   $("#model-input").addEventListener("change", () => {
