@@ -87,6 +87,7 @@
             Sessions <span id="session-count" class="count"></span>
           </button>
           <button id="panel-tab-files" class="panel-tab" role="tab" aria-selected="false">Dosyalar</button>
+          <button id="panel-tab-processes" class="panel-tab" role="tab" aria-selected="false">Süreçler <span id="process-count" class="count"></span></button>
           <button id="refresh-panel" class="icon-btn" title="Yenile" aria-label="Paneli yenile">↻</button>
         </div>
         <div id="sessions-view" class="panel-view">
@@ -94,6 +95,9 @@
         </div>
         <div id="files-view" class="panel-view" hidden>
           <div id="file-tree" class="file-tree" role="tree"></div>
+        </div>
+        <div id="processes-view" class="panel-view" hidden>
+          <div id="process-tree" class="process-tree"></div>
         </div>
       </aside>
     </div>

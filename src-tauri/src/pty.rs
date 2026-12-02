@@ -2,7 +2,7 @@ use portable_pty::{
     native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize,
 };
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -16,6 +16,7 @@ struct PtyHandle {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    root_pid: Option<u32>,
 }
 
 #[derive(Default)]
@@ -172,6 +173,128 @@ pub fn set_dock_badge(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub depth: u32,
+    pub state: String,
+    pub cpu: f32,
+    pub rss_kb: u64,
+    pub elapsed: String,
+    pub command: String,
+}
+
+fn parse_process_tree(output: &str, root_pid: u32) -> Vec<ProcessInfo> {
+    struct Row {
+        pid: u32,
+        ppid: u32,
+        state: String,
+        cpu: f32,
+        rss_kb: u64,
+        elapsed: String,
+        command: String,
+    }
+
+    let mut rows = Vec::new();
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid) = parts.next().and_then(|value| value.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(ppid) = parts.next().and_then(|value| value.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(state) = parts.next() else { continue };
+        let Some(cpu) = parts.next().and_then(|value| value.parse::<f32>().ok()) else {
+            continue;
+        };
+        let Some(rss_kb) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(elapsed) = parts.next() else { continue };
+        let command = parts.collect::<Vec<_>>().join(" ");
+        if command.is_empty() {
+            continue;
+        }
+        rows.push(Row {
+            pid,
+            ppid,
+            state: state.to_string(),
+            cpu,
+            rss_kb,
+            elapsed: elapsed.to_string(),
+            command,
+        });
+    }
+
+    let mut by_parent: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        by_parent.entry(row.ppid).or_default().push(index);
+    }
+
+    let Some(root_index) = rows.iter().position(|row| row.pid == root_pid) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![(root_index, 0_u32)];
+    while let Some((index, depth)) = stack.pop() {
+        let row = &rows[index];
+        if !seen.insert(row.pid) {
+            continue;
+        }
+        out.push(ProcessInfo {
+            pid: row.pid,
+            ppid: row.ppid,
+            depth,
+            state: row.state.clone(),
+            cpu: row.cpu,
+            rss_kb: row.rss_kb,
+            elapsed: row.elapsed.clone(),
+            command: row.command.clone(),
+        });
+
+        let mut children = by_parent.get(&row.pid).cloned().unwrap_or_default();
+        children.sort_by_key(|child| rows[*child].pid);
+        for child in children.into_iter().rev() {
+            stack.push((child, depth + 1));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn session_processes(
+    state: State<'_, PtyState>,
+    id: String,
+) -> Result<Vec<ProcessInfo>, String> {
+    let root_pid = {
+        let sessions = state.sessions.lock().unwrap();
+        sessions.get(&id).and_then(|handle| handle.root_pid)
+    };
+    let Some(root_pid) = root_pid else {
+        return Ok(Vec::new());
+    };
+
+    let output = std::process::Command::new("/bin/ps")
+        .args([
+            "-axo",
+            "pid=,ppid=,stat=,%cpu=,rss=,etime=,command=",
+        ])
+        .output()
+        .map_err(|error| format!("Süreç listesi alınamadı: {error}"))?;
+    if !output.status.success() {
+        return Err("Süreç listesi alınamadı".to_string());
+    }
+    Ok(parse_process_tree(
+        &String::from_utf8_lossy(&output.stdout),
+        root_pid,
+    ))
+}
+
 #[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,
@@ -237,6 +360,7 @@ pub fn pty_spawn(
         .slave
         .spawn_command(command)
         .map_err(|error| format!("Claude Code başlatılamadı: {error}"))?;
+    let root_pid = child.process_id();
     let killer = child.clone_killer();
     let mut reader = pair
         .master
@@ -254,6 +378,7 @@ pub fn pty_spawn(
             writer,
             master: pair.master,
             killer,
+            root_pid,
         },
     );
 
@@ -376,5 +501,30 @@ mod tests {
         let events = fs::read_to_string(base.join("events.log")).unwrap();
         assert_eq!(events.trim(), "session-1");
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::parse_process_tree;
+
+    #[test]
+    fn builds_process_tree_for_root() {
+        let text = "\
+100 1 S 1.0 1024 00:01 ollama launch claude
+101 100 R 2.5 2048 00:00 claude --model x
+102 101 S 0.0 100 00:00 bash -c echo hi
+103 1 S 0.0 50 00:01 unrelated
+";
+        let list = parse_process_tree(text, 100);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].pid, 100);
+        assert_eq!(list[0].depth, 0);
+        assert_eq!(list[1].pid, 101);
+        assert_eq!(list[1].depth, 1);
+        assert_eq!(list[1].cpu, 2.5);
+        assert_eq!(list[2].pid, 102);
+        assert_eq!(list[2].depth, 2);
+        assert!(list.iter().all(|process| process.pid != 103));
     }
 }

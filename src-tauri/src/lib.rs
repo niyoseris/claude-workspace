@@ -28,6 +28,7 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_kill,
             pty::set_dock_badge,
+            pty::session_processes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Claude Workspace");

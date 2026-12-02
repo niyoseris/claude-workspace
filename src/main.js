@@ -56,6 +56,7 @@ let appState = {
 let selectedId = null;
 let sessions = [];
 let loadingSessions = false;
+let loadingProcesses = false;
 let saveTimer = null;
 let rightPanel = "sessions";
 let filesDirty = true;
@@ -79,6 +80,41 @@ function visibleTabs() {
   const workspace = selectedWorkspace();
   if (!workspace) return [];
   return tabList().filter((tab) => tab.workspacePath === workspace.path);
+}
+
+function workspaceLiveCount(path) {
+  return tabList().filter((tab) => !tab.ended && tab.workspacePath === path).length;
+}
+
+function workspaceCountBadge(count) {
+  const badge = document.createElement("span");
+  badge.className = "ws-session-count";
+  badge.textContent = String(count);
+  badge.title = `${count} açık oturum`;
+  badge.setAttribute("aria-label", `${count} açık oturum`);
+  return badge;
+}
+
+function updateWorkspaceCounts() {
+  for (const row of document.querySelectorAll(".workspace-item")) {
+    const workspace = appState.workspaces.find(
+      (item) => item.id === row.dataset.workspaceId
+    );
+    const count = workspace ? workspaceLiveCount(workspace.path) : 0;
+    let badge = row.querySelector(".ws-session-count");
+    if (count > 0) {
+      if (!badge) {
+        badge = workspaceCountBadge(count);
+        const remove = row.querySelector(".ws-remove");
+        row.insertBefore(badge, remove);
+      }
+      badge.textContent = String(count);
+      badge.title = `${count} açık oturum`;
+      badge.setAttribute("aria-label", `${count} açık oturum`);
+    } else if (badge) {
+      badge.remove();
+    }
+  }
 }
 
 function liveTabCount() {
@@ -163,7 +199,10 @@ function renderWorkspaces() {
       removeWorkspace(workspace);
     });
 
-    row.append(main, remove);
+    row.append(main);
+    const liveCount = workspaceLiveCount(workspace.path);
+    if (liveCount > 0) row.append(workspaceCountBadge(liveCount));
+    row.append(remove);
     bindWorkspaceDrop(row, workspace);
     list.append(row);
   }
@@ -267,6 +306,7 @@ function syncActiveTabToWorkspace() {
       : "Bir workspace seç.";
     renderTabs();
     updateStatus();
+    if (rightPanel === "processes") loadProcesses();
     return;
   }
 
@@ -593,6 +633,14 @@ function renderSessions() {
     last.textContent = relativeTime(session.lastActive);
     meta.append(last);
 
+    const sessionTab = tabList().find((tab) => tab.resumeId === session.id);
+    const effort = sessionTab?.effort || session.effort;
+    const effortBadge = document.createElement("span");
+    effortBadge.className = "session-effort" + (effort ? "" : " unknown");
+    effortBadge.textContent = effort || "—";
+    effortBadge.title = effort ? `Effort: ${effort}` : "Effort bilinmiyor";
+    meta.append(effortBadge);
+
     item.append(title, meta);
     list.append(item);
   }
@@ -680,7 +728,6 @@ async function loadSessions() {
     sessions = Array.isArray(result) ? result : [];
     linkNewTabsToSessions();
     renderSessions();
-    log(`sessions: ${sessions.length}`);
   } catch (error) {
     sessions = [];
     renderSessions();
@@ -709,14 +756,23 @@ function formatBytes(size) {
 function setPanel(panel) {
   rightPanel = panel;
   const sessionsActive = panel === "sessions";
+  const filesActive = panel === "files";
+  const processesActive = panel === "processes";
+
   $("#panel-tab-sessions").classList.toggle("active", sessionsActive);
-  $("#panel-tab-files").classList.toggle("active", !sessionsActive);
+  $("#panel-tab-files").classList.toggle("active", filesActive);
+  $("#panel-tab-processes").classList.toggle("active", processesActive);
   $("#panel-tab-sessions").setAttribute("aria-selected", sessionsActive ? "true" : "false");
-  $("#panel-tab-files").setAttribute("aria-selected", sessionsActive ? "false" : "true");
+  $("#panel-tab-files").setAttribute("aria-selected", filesActive ? "true" : "false");
+  $("#panel-tab-processes").setAttribute("aria-selected", processesActive ? "true" : "false");
   $("#sessions-view").hidden = !sessionsActive;
-  $("#files-view").hidden = sessionsActive;
+  $("#files-view").hidden = !filesActive;
+  $("#processes-view").hidden = !processesActive;
+
   if (sessionsActive) loadSessions();
-  else if (filesDirty) renderFileTree();
+  else if (filesActive) {
+    if (filesDirty) renderFileTree();
+  } else loadProcesses();
 }
 
 async function renderFileTree() {
@@ -858,6 +914,98 @@ function closeFileModal() {
   $("#file-modal").hidden = true;
 }
 
+/* ── Processes ──────────────────────────────────────────── */
+
+function formatKb(kb) {
+  if (!kb) return "0 KB";
+  if (kb < 1024) return `${kb} KB`;
+  const mb = kb / 1024;
+  return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
+}
+
+function processStateInfo(state) {
+  const first = String(state || "").charAt(0).toUpperCase();
+  const map = {
+    R: { label: "çalışıyor", className: "running" },
+    S: { label: "bekliyor", className: "sleeping" },
+    I: { label: "boşta", className: "sleeping" },
+    T: { label: "durdu", className: "stopped" },
+    Z: { label: "zombi", className: "zombie" },
+  };
+  return map[first] || { label: "diğer", className: "sleeping" };
+}
+
+async function loadProcesses() {
+  const tree = $("#process-tree");
+  if (loadingProcesses) return;
+  const tab = activeTab();
+  if (!tab) {
+    $("#process-count").textContent = "";
+    tree.replaceChildren(emptyList("Aktif oturum yok."));
+    return;
+  }
+  if (tab.ended) {
+    $("#process-count").textContent = "";
+    tree.replaceChildren(emptyList("Oturum kapandı; çalışan süreç yok."));
+    return;
+  }
+
+  loadingProcesses = true;
+  try {
+    const list = await invoke("session_processes", { id: tab.id });
+    if (activeTabId !== tab.id || rightPanel !== "processes") return;
+    renderProcesses(Array.isArray(list) ? list : []);
+  } catch (error) {
+    if (activeTabId === tab.id && rightPanel === "processes") {
+      tree.replaceChildren(emptyList(`Süreçler okunamadı: ${error}`));
+    }
+  } finally {
+    loadingProcesses = false;
+  }
+}
+
+function renderProcesses(list) {
+  const tree = $("#process-tree");
+  tree.replaceChildren();
+  $("#process-count").textContent = list.length ? String(list.length) : "";
+
+  if (!list.length) {
+    tree.append(emptyList("Bu oturum için çalışan süreç bulunamadı."));
+    return;
+  }
+
+  for (const process of list) {
+    const row = document.createElement("div");
+    row.className = "process-row";
+    row.style.paddingLeft = `${6 + process.depth * 14}px`;
+    row.title = process.command;
+
+    const head = document.createElement("div");
+    head.className = "process-head";
+
+    const state = processStateInfo(process.state);
+    const stateBadge = document.createElement("span");
+    stateBadge.className = `process-state ${state.className}`;
+    stateBadge.textContent = state.label;
+    stateBadge.title = `ps state: ${process.state}`;
+
+    const command = document.createElement("span");
+    command.className = "process-command";
+    command.textContent = process.command;
+
+    head.append(stateBadge, command);
+
+    const meta = document.createElement("span");
+    meta.className = "process-meta";
+    meta.textContent = `PID ${process.pid} · CPU ${process.cpu.toFixed(1)}% · ${formatKb(
+      process.rssKb
+    )} · ${process.elapsed}`;
+
+    row.append(head, meta);
+    tree.append(row);
+  }
+}
+
 /* ── Terminal tabs ──────────────────────────────────────── */
 
 function fitTerminal(tab) {
@@ -963,6 +1111,7 @@ async function applyToActiveSession() {
     appState.lastEffort = effort;
     scheduleSave();
     renderTabs();
+    renderSessions();
     updateStatus();
     updateApplyButton();
     tab.terminal.focus();
@@ -1003,7 +1152,12 @@ function renderTabs() {
     label.className = "tab-label";
     label.textContent = `${tab.workspaceName} · ${shortModel(tab.model)}`;
 
-    main.append(dot, label);
+    const effortBadge = document.createElement("span");
+    effortBadge.className = "tab-effort";
+    effortBadge.textContent = tab.effort;
+    effortBadge.title = `Effort: ${tab.effort}`;
+
+    main.append(dot, label, effortBadge);
     if (tab.unread) {
       const check = document.createElement("span");
       check.className = "tab-check";
@@ -1069,6 +1223,7 @@ async function switchTab(id, focus = true, switchWorkspace = true) {
   updateDockBadge();
   updateStatus();
   updateApplyButton();
+  if (rightPanel === "processes") loadProcesses();
   requestAnimationFrame(() => {
     fitTerminal(tab);
     if (focus) tab.terminal.focus();
@@ -1195,6 +1350,7 @@ async function startSession(resumeId = null) {
   createTerminalTab(tab);
   terminals.set(tab.id, tab);
   switchTab(tab.id);
+  updateWorkspaceCounts();
   printLaunchBanner(tab);
   fitTerminal(tab);
 
@@ -1212,12 +1368,14 @@ async function startSession(resumeId = null) {
     log(`pty spawned: ${tab.id}`);
     updateStatus();
     setTimeout(() => loadSessions(), 2200);
+    if (rightPanel === "processes") setTimeout(() => loadProcesses(), 500);
   } catch (error) {
     tab.ended = true;
     tab.exitCode = null;
     log(`pty spawn failed: ${error}`);
     tab.terminal.writeln(`\r\n\x1b[31mBaşlatılamadı: ${String(error)}\x1b[0m`);
     renderTabs();
+    updateWorkspaceCounts();
     updateStatus();
     updateApplyButton();
     setStatus("Claude Code başlatılamadı.");
@@ -1229,6 +1387,12 @@ function resumeSession(session) {
   if (live) {
     switchTab(live.id);
     return;
+  }
+  if (session.effort) {
+    const select = $("#effort-select");
+    if ([...select.options].some((option) => option.value === session.effort)) {
+      select.value = session.effort;
+    }
   }
   startSession(session.id);
 }
@@ -1276,6 +1440,7 @@ async function closeTab(tab) {
       $("#terminal-empty-text").textContent =
         "Bu workspace'te açık oturum yok. Yeni session başlat veya başka workspace'e geç.";
       $("#terminal-empty").classList.remove("hidden");
+      if (rightPanel === "processes") loadProcesses();
     }
   } else {
     renderTabs();
@@ -1285,6 +1450,7 @@ async function closeTab(tab) {
   }
   renderTaskBanner();
   updateDockBadge();
+  updateWorkspaceCounts();
 }
 
 /* ── Events and boot ────────────────────────────────────── */
@@ -1296,11 +1462,13 @@ async function bindEvents() {
   $("#apply-session").addEventListener("click", applyToActiveSession);
   $("#refresh-panel").addEventListener("click", () => {
     if (rightPanel === "files") renderFileTree();
+    else if (rightPanel === "processes") loadProcesses();
     else loadSessions();
   });
 
   $("#panel-tab-sessions").addEventListener("click", () => setPanel("sessions"));
   $("#panel-tab-files").addEventListener("click", () => setPanel("files"));
+  $("#panel-tab-processes").addEventListener("click", () => setPanel("processes"));
   $("#file-modal-close").addEventListener("click", closeFileModal);
   $("#file-modal").addEventListener("click", (event) => {
     if (event.target === $("#file-modal")) closeFileModal();
@@ -1378,9 +1546,13 @@ async function bindEvents() {
       } —\x1b[0m`
     );
     renderTabs();
+    updateWorkspaceCounts();
     updateStatus();
     updateApplyButton();
     setTimeout(() => loadSessions(), 800);
+    if (rightPanel === "processes" && activeTabId === tab.id) {
+      setTimeout(() => loadProcesses(), 200);
+    }
   });
 
   const stack = $("#terminal-stack");
@@ -1437,14 +1609,18 @@ async function boot() {
         log("smoke: opening files panel");
         setPanel("files");
       }, 3200);
+      setTimeout(() => {
+        log("smoke: opening processes panel");
+        setPanel("processes");
+      }, 4200);
       setTimeout(async () => {
         for (const workspace of appState.workspaces) {
           await selectWorkspace(workspace.id);
           await new Promise((resolve) => setTimeout(resolve, 300));
           log(
-            `smoke: workspace=${workspace.name} visible=${visibleTabs().length} active=${
-              activeTab()?.workspaceName || "none"
-            }`
+            `smoke: workspace=${workspace.name} visible=${visibleTabs().length} live=${workspaceLiveCount(
+              workspace.path
+            )} active=${activeTab()?.workspaceName || "none"}`
           );
         }
       }, 5000);
@@ -1459,6 +1635,10 @@ async function boot() {
       renderTaskBanner();
     }
   }, 20000);
+
+  setInterval(() => {
+    if (!document.hidden && rightPanel === "processes") loadProcesses();
+  }, 2000);
 }
 
 boot().catch((error) => {

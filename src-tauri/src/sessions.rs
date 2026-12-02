@@ -14,6 +14,7 @@ pub struct SessionInfo {
     pub last_active: i64,
     pub cwd: String,
     pub size: u64,
+    pub effort: Option<String>,
 }
 
 /// Claude Code stores a project's sessions under a directory named after the
@@ -90,6 +91,22 @@ fn human_text(record: &Value) -> Option<String> {
     Some(title)
 }
 
+fn record_effort(record: &Value) -> Option<String> {
+    record
+        .get("effort")
+        .and_then(|value| value.as_str())
+        .or_else(|| {
+            record
+                .get("params")
+                .and_then(|value| value.get("output_config"))
+                .and_then(|value| value.get("effort"))
+                .and_then(|value| value.as_str())
+        })
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 fn read_session(path: &Path, workspace_filter: Option<&str>) -> Option<SessionInfo> {
     let metadata = fs::metadata(path).ok()?;
     let last_active = metadata
@@ -104,8 +121,9 @@ fn read_session(path: &Path, workspace_filter: Option<&str>) -> Option<SessionIn
     let mut cwd: Option<String> = None;
     let mut title: Option<String> = None;
     let mut started_at: Option<String> = None;
+    let mut effort: Option<String> = None;
 
-    for line in BufReader::new(file).lines().take(800) {
+    for line in BufReader::new(file).lines().take(240) {
         let Ok(line) = line else { break };
         if line.len() > 4_000_000 {
             continue;
@@ -132,7 +150,11 @@ fn read_session(path: &Path, workspace_filter: Option<&str>) -> Option<SessionIn
             title = human_text(&record);
         }
 
-        if cwd.is_some() && title.is_some() && started_at.is_some() {
+        if let Some(value) = record_effort(&record) {
+            effort = Some(value);
+        }
+
+        if cwd.is_some() && title.is_some() && started_at.is_some() && effort.is_some() {
             break;
         }
     }
@@ -152,6 +174,7 @@ fn read_session(path: &Path, workspace_filter: Option<&str>) -> Option<SessionIn
         last_active,
         cwd,
         size,
+        effort,
     })
 }
 
@@ -425,6 +448,44 @@ mod tests {
             .any(|entry| entry.file_name().to_string_lossy().contains(".jsonl.bak.")));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reads_session_effort_from_file() {
+        let base = std::env::temp_dir().join(format!("cw-effort-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let file = base.join("abc.jsonl");
+        let content = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "type": "user",
+                "origin": {"kind": "human"},
+                "message": {"role": "user", "content": "merhaba"},
+                "timestamp": "2026-12-02T10:00:00.000Z",
+                "cwd": "/tmp/project"
+            }),
+            serde_json::json!({"type": "assistant", "effort": "high"})
+        );
+        fs::write(&file, content).unwrap();
+        let session = read_session(&file, None).unwrap();
+        assert_eq!(session.effort.as_deref(), Some("high"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reads_effort_from_session_records() {
+        let direct: Value = serde_json::from_str(r#"{"effort":"high"}"#).unwrap();
+        assert_eq!(record_effort(&direct).as_deref(), Some("high"));
+
+        let nested: Value = serde_json::from_str(
+            r#"{"params":{"output_config":{"effort":"low"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(record_effort(&nested).as_deref(), Some("low"));
+
+        let missing: Value = serde_json::from_str(r#"{"type":"user"}"#).unwrap();
+        assert_eq!(record_effort(&missing), None);
     }
 
     #[test]

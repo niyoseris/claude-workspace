@@ -12,7 +12,9 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - Her session kendi sekmesinde gömülü terminal (xterm.js + PTY) açar; **tek pencerede, farklı workspace'ler dahil birden fazla session aynı anda** çalışır. Sekmeler seçili workspace'e göre filtrelenir; başka workspace'in terminali görünmez ve odaklanmaz, böylece yanlış workspace'e yazı gitmez.
 - **Shift+Enter** yeni satır, Enter gönderir.
 - **Görev bildirimi:** Claude bir turu bitirdiğinde Dock ikonunda rozet + zıplama, sekme üstünde “görev tamamlandı” şeridi ve sekmede ✓ işareti gösterilir.
-- Session listesi: ilk insan mesajı, başlangıç zamanı ve son aktivite; tıklayınca `--resume` ile devam eder.
+- **Effort görünürlüğü:** her sekmede ve session satırında effort rozeti (`low…max`, `ultracode`); session dosyasındaki `effort` alanından okunur, session'a dönünce o effort seçilir.
+- **Süreçler:** sağ paneldeki “Süreçler” sekmesi aktif oturumun süreç ağacını (PID, komut, durum, CPU, RSS, süre) 2 saniyede bir yeniler.
+- Session listesi: ilk insan mesajı, başlangıç zamanı, son aktivite ve effort; tıklayınca `--resume` ile devam eder.
 - **Session taşıma:** session'ı sağ panelden bir workspace'e sürükleyip bırakınca JSONL, varsa `tool-results` klasörü ve içindeki `cwd` alanları hedef workspace'e taşınır; kaynak dosyanın yedeği alınır.
 - **Dosyalar:** sağ paneldeki “Dosyalar” sekmesi workspace'i gezdirir; metin dosyaları önizlenir (ilk 256 KB), ikili dosyalar işaretlenir.
 - Uygulama yeniden açıldığında son workspace/model/effort korunur.
@@ -91,6 +93,8 @@ ollama launch claude --yes --model <model> -- --effort <effort> [--resume <sessi
 - Yalnızca macOS; imzalama/notarization ve otomatik güncelleme yok.
 - Sekmeler uygulama kapanınca kapanır; Claude Code session dosyaları kalır ve listeden resume edilir. Başka workspace'teki sekmeler çalışmaya devam eder, yalnızca gizlenir.
 - Session silme/düzenleme yok; dosyalar Claude Code'a aittir. Taşıma yalnızca uygulamanın gördüğü oturumlar içindir; başka bir terminalde açık session'ı taşımak dosyayı bozabilir.
+- Süreç ağacı yalnızca aktif sekmenin PTY kökünden türeyen süreçleri gösterir; başka terminalde başlatılan oturumlar görünmez.
+- Effort, Claude Code'un session JSONL'ine yazdığı `effort` alanından okunur; alan yoksa “—” gösterilir.
 - Dosya önizleme düz metindir; görsel/PDF/ikili önizleme ve sözdizimi renklendirmesi yoktur.
 - Bildirim yalnızca uygulama açıkken çalışır; Notification Center'a gönderilmez. Dock rozeti, Dock zıplaması ve uygulama içi şerit kullanılır. Her tamamlanan turda tetiklenir.
 - `ultracode`, Claude Code tarafında workflow'ların açık ve modelin destekli olmasını gerektirir. Desteklenmezse Claude Code kendi uyarısını verir.
