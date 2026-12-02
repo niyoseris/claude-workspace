@@ -319,6 +319,47 @@ button { cursor: pointer; }
 .primary-btn:active { transform: translateY(0.5px); }
 .primary-btn:disabled { opacity: 0.45; cursor: default; }
 
+/* ── Permission banner ───────────────────────────────────── */
+.permission-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #f0d58c;
+  background: #fff8e5;
+  color: #6b4b00;
+  font-size: 11px;
+}
+.permission-banner[hidden] { display: none; }
+.permission-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #b7791f;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+}
+#permission-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.permission-action {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid #d7b45a;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #6b4b00;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+.permission-action:hover { background: #fffdf7; border-color: #b7791f; }
+
 /* ── Task completed banner ───────────────────────────────── */
 .task-banner {
   display: flex;

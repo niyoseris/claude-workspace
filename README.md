@@ -53,6 +53,18 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - Claude Code CLI (`~/.local/bin/claude`)
 - Kaynaktan derlemek için Node.js 20+ ve Rust
 
+## macOS izinleri
+
+Workspace'ler genelde `Desktop`, `Documents` veya `Downloads` altında olduğu için macOS bu klasörlere erişimi ayrıca onaylatır. İlk oturumda **“Claude Workspace … erişmek istiyor”** uyarısı çıkarsa **Allow / İzin Ver** seçin.
+
+`EPERM` veya “Can't read the current directory” alırsanız:
+
+1. Uygulamadaki sarı **Ayarları aç** düğmesini kullanın veya **Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler** bölümünde `Claude Workspace` için Desktop/Documents/Downloads'ı açın.
+2. Gerekirse **Tam Disk Erişimi** listesine `~/Applications/Claude Workspace.app` ekleyin.
+3. Uygulamayı kapatıp yeniden açın ve oturumu tekrar başlatın.
+
+Uygulama `Info.plist` içinde `NSDesktopFolderUsageDescription`, `NSDocumentsFolderUsageDescription` ve `NSDownloadsFolderUsageDescription` açıklamalarını taşır; bu olmadan macOS izin istemeden erişimi reddedebilir.
+
 ## Kurulum ve çalıştırma
 
 ```bash

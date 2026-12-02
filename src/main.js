@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 
 const $ = (selector) => document.querySelector(selector);
+const TEXT_DECODER = new TextDecoder();
 
 function log(line) {
   invoke("debug_log", { line: String(line) }).catch(() => {});
@@ -127,6 +128,13 @@ function shortModel(model) {
 
 function setStatus(text) {
   $("#status").textContent = text;
+}
+
+function showPermissionBanner(detail) {
+  $("#permission-text").textContent =
+    detail ||
+    "Klasör erişimi engellendi (EPERM). macOS Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünde Claude Workspace'e Desktop/Documents izni verin; gerekirse Tam Disk Erişimi'ne ekleyin. Sonra oturumu yeniden başlatın.";
+  $("#permission-banner").hidden = false;
 }
 
 function scheduleSave() {
@@ -1290,6 +1298,8 @@ function createTerminalTab(tab) {
   tab.terminal = terminal;
   tab.fitAddon = fitAddon;
   tab.pane = pane;
+  tab.outputTail = "";
+  tab.decoder = new TextDecoder();
 }
 
 function disposeTab(tab) {
@@ -1372,8 +1382,12 @@ async function startSession(resumeId = null) {
   } catch (error) {
     tab.ended = true;
     tab.exitCode = null;
-    log(`pty spawn failed: ${error}`);
-    tab.terminal.writeln(`\r\n\x1b[31mBaşlatılamadı: ${String(error)}\x1b[0m`);
+    const message = String(error);
+    log(`pty spawn failed: ${message}`);
+    tab.terminal.writeln(`\r\n\x1b[31mBaşlatılamadı: ${message}\x1b[0m`);
+    if (message.includes("EPERM") || message.includes("Klasör okunamıyor")) {
+      showPermissionBanner();
+    }
     renderTabs();
     updateWorkspaceCounts();
     updateStatus();
@@ -1469,6 +1483,15 @@ async function bindEvents() {
   $("#panel-tab-sessions").addEventListener("click", () => setPanel("sessions"));
   $("#panel-tab-files").addEventListener("click", () => setPanel("files"));
   $("#panel-tab-processes").addEventListener("click", () => setPanel("processes"));
+  $("#permission-settings").addEventListener("click", () => {
+    invoke("open_privacy_settings").catch((error) => {
+      setStatus(`Gizlilik ayarları açılamadı: ${error}`);
+    });
+  });
+  $("#permission-close").addEventListener("click", () => {
+    $("#permission-banner").hidden = true;
+  });
+
   $("#file-modal-close").addEventListener("click", closeFileModal);
   $("#file-modal").addEventListener("click", (event) => {
     if (event.target === $("#file-modal")) closeFileModal();
@@ -1532,6 +1555,20 @@ async function bindEvents() {
       ? new Uint8Array(event.payload.data)
       : event.payload.data;
     tab.terminal.write(bytes);
+    try {
+      const text = tab.decoder.decode(bytes, { stream: true });
+      tab.outputTail = ((tab.outputTail || "") + text).slice(-8000);
+      if (
+        tab.outputTail.includes("EPERM") ||
+        tab.outputTail.includes("Can't read the current directory")
+      ) {
+        showPermissionBanner(
+          `${tab.workspaceName} klasörüne erişilemiyor (EPERM). macOS Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünde Claude Workspace'e izin verin veya Tam Disk Erişimi'ne ekleyin.`
+        );
+      }
+    } catch {
+      /* decode edilemeyen çıktı */
+    }
   });
 
   await listen("pty:exit", (event) => {

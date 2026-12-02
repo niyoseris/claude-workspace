@@ -267,6 +267,15 @@ fn parse_process_tree(output: &str, root_pid: u32) -> Vec<ProcessInfo> {
 }
 
 #[tauri::command]
+pub fn open_privacy_settings() -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+        .status()
+        .map_err(|error| format!("Gizlilik ayarları açılamadı: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn session_processes(
     state: State<'_, PtyState>,
     id: String,
@@ -316,6 +325,17 @@ pub fn pty_spawn(
     let workspace_path = PathBuf::from(&workspace);
     if !workspace_path.is_dir() {
         return Err(format!("Klasör bulunamadı: {workspace}"));
+    }
+    if let Err(error) = fs::read_dir(&workspace_path) {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            return Err(
+                "Klasör okunamıyor (EPERM). macOS Gizlilik ve Güvenlik → Dosyalar ve Klasörler \
+                 bölümünde Claude Workspace'e Desktop/Documents erişimi verin veya uygulamayı \
+                 Tam Disk Erişimi listesine ekleyin."
+                    .to_string(),
+            );
+        }
+        return Err(format!("Klasör okunamadı: {error}"));
     }
 
     let pty_system = native_pty_system();
