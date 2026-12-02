@@ -9,7 +9,7 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - Native **klasör seçici** ile workspace ekler; workspace listesi kalıcıdır.
 - Model kutusu Ollama Cloud modellerini `~/.ollama/api_key` ile çeker; yazılabilir, özel model adı kabul eder.
 - Effort: `low`, `medium`, `high`, `xhigh`, `max`, `ultracode` (`ultracode` = xhigh + dinamik workflow).
-- Her session kendi sekmesinde gömülü terminal (xterm.js + PTY) açar; **tek pencerede, farklı workspace'ler dahil birden fazla session aynı anda** çalışır.
+- Her session kendi sekmesinde gömülü terminal (xterm.js + PTY) açar; **tek pencerede, farklı workspace'ler dahil birden fazla session aynı anda** çalışır. Sekmeler seçili workspace'e göre filtrelenir; başka workspace'in terminali görünmez ve odaklanmaz, böylece yanlış workspace'e yazı gitmez.
 - **Shift+Enter** yeni satır, Enter gönderir.
 - **Görev bildirimi:** Claude bir turu bitirdiğinde Dock ikonunda rozet + zıplama, sekme üstünde “görev tamamlandı” şeridi ve sekmede ✓ işareti gösterilir.
 - Session listesi: ilk insan mesajı, başlangıç zamanı ve son aktivite; tıklayınca `--resume` ile devam eder.
@@ -35,6 +35,7 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - **Workspace önce gelir:** klasör seçimi ve o klasörün geçmişi tek yerde.
 - **Ajanı yeniden yazmaz:** Claude Code'u resmi giriş noktasından (`ollama launch claude`) başlatır; davranışı taklit etmez.
 - **Çoklu oturum aynı pencerede:** her sekme ayrı PTY, ayrı scrollback; arka plandaki iş durmaz.
+- **Workspace'e kilitli sekmeler:** seçili workspace değişince terminal ve sekmeler o workspace'e geçer; diğerleri arka planda çalışmaya devam eder ama görünmez.
 - **Session dosyaları salt okunur:** uygulama geçmişi kendi formatına kopyalamaz.
 
 ### Ne değildir
@@ -88,7 +89,7 @@ ollama launch claude --yes --model <model> -- --effort <effort> [--resume <sessi
 ## Bilinçli sınırlar
 
 - Yalnızca macOS; imzalama/notarization ve otomatik güncelleme yok.
-- Sekmeler uygulama kapanınca kapanır; Claude Code session dosyaları kalır ve listeden resume edilir.
+- Sekmeler uygulama kapanınca kapanır; Claude Code session dosyaları kalır ve listeden resume edilir. Başka workspace'teki sekmeler çalışmaya devam eder, yalnızca gizlenir.
 - Session silme/düzenleme yok; dosyalar Claude Code'a aittir. Taşıma yalnızca uygulamanın gördüğü oturumlar içindir; başka bir terminalde açık session'ı taşımak dosyayı bozabilir.
 - Dosya önizleme düz metindir; görsel/PDF/ikili önizleme ve sözdizimi renklendirmesi yoktur.
 - Bildirim yalnızca uygulama açıkken çalışır; Notification Center'a gönderilmez. Dock rozeti, Dock zıplaması ve uygulama içi şerit kullanılır. Her tamamlanan turda tetiklenir.

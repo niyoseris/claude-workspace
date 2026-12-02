@@ -74,6 +74,13 @@ function tabList() {
   return [...terminals.values()];
 }
 
+/** Sadece seçili workspace'e ait sekmeler görünür. */
+function visibleTabs() {
+  const workspace = selectedWorkspace();
+  if (!workspace) return [];
+  return tabList().filter((tab) => tab.workspacePath === workspace.path);
+}
+
 function liveTabCount() {
   return tabList().filter((tab) => !tab.ended).length;
 }
@@ -200,7 +207,7 @@ function renderHeader() {
   $("#new-session").disabled = !workspace;
 }
 
-async function selectWorkspace(id, persist = true) {
+async function selectWorkspace(id, persist = true, syncActive = true) {
   const workspace = appState.workspaces.find((item) => item.id === id);
   if (!workspace) return;
   selectedId = id;
@@ -211,12 +218,59 @@ async function selectWorkspace(id, persist = true) {
   renderWorkspaces();
   renderHeader();
   await loadSessions();
-  updateStatus();
   filesDirty = true;
   if (rightPanel === "files") renderFileTree();
-  if (!activeTab()) {
-    $("#terminal-empty-text").textContent = "Bir session başlat veya sağdan devam et.";
+  if (syncActive) syncActiveTabToWorkspace();
+  else {
+    renderTabs();
+    updateStatus();
   }
+}
+
+/**
+ * Seçili workspace değiştiğinde terminali de o workspace'e bağlar.
+ * Başka workspace'in sekmesi açık kalsaydı yanlışlıkla oraya yazı yazılırdı.
+ */
+function syncActiveTabToWorkspace() {
+  const workspace = selectedWorkspace();
+  const active = activeTab();
+
+  if (active && (!workspace || active.workspacePath !== workspace.path)) {
+    for (const tab of tabList()) {
+      tab.pane.classList.remove("active");
+      try {
+        tab.terminal.blur();
+      } catch {
+        /* terminal hazır değil */
+      }
+    }
+    activeTabId = null;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }
+
+  if (!activeTab()) {
+    const candidates = visibleTabs().sort(
+      (left, right) =>
+        (right.lastFocusedAt || right.startedAt || 0) -
+        (left.lastFocusedAt || left.startedAt || 0)
+    );
+    const candidate = candidates[0];
+    if (candidate) {
+      switchTab(candidate.id, false, false);
+      return;
+    }
+    $("#terminal-empty").classList.remove("hidden");
+    $("#terminal-empty-text").textContent = workspace
+      ? "Bu workspace'te açık oturum yok. Yeni session başlat veya başka workspace'e geç."
+      : "Bir workspace seç.";
+    renderTabs();
+    updateStatus();
+    return;
+  }
+
+  $("#terminal-empty").classList.add("hidden");
 }
 
 async function addWorkspace() {
@@ -824,7 +878,7 @@ function updateStatus() {
     if (live > 1) parts.push(`${live} açık`);
     setStatus(parts.join(" · "));
   } else if (live > 0) {
-    setStatus(`${live} oturum açık`);
+    setStatus(`${live} oturum başka workspace'te açık`);
   } else {
     setStatus("Hazır");
   }
@@ -920,10 +974,11 @@ async function applyToActiveSession() {
 
 function renderTabs() {
   const bar = $("#tab-bar");
-  bar.hidden = terminals.size === 0;
+  const tabs = visibleTabs();
+  bar.hidden = tabs.length === 0;
   bar.replaceChildren();
 
-  for (const tab of tabList()) {
+  for (const tab of tabs) {
     const item = document.createElement("div");
     item.className =
       "tab-item" +
@@ -972,7 +1027,7 @@ function renderTabs() {
     bar.append(item);
   }
 
-  if (terminals.size > 0) {
+  if (tabs.length > 0) {
     const add = document.createElement("button");
     add.type = "button";
     add.className = "tab-add";
@@ -984,10 +1039,23 @@ function renderTabs() {
   }
 }
 
-function switchTab(id, focus = true) {
+async function switchTab(id, focus = true, switchWorkspace = true) {
   const tab = terminals.get(id);
   if (!tab) return;
+
+  const workspace = selectedWorkspace();
+  if (switchWorkspace && (!workspace || tab.workspacePath !== workspace.path)) {
+    const target = appState.workspaces.find(
+      (item) => item.path === tab.workspacePath
+    );
+    if (!target) return;
+    await selectWorkspace(target.id, true, false);
+  } else if (!switchWorkspace && (!workspace || tab.workspacePath !== workspace.path)) {
+    return;
+  }
+
   activeTabId = id;
+  tab.lastFocusedAt = Date.now();
   if (tab.unread) tab.unread = false;
   for (const item of tabList()) {
     item.pane.classList.toggle("active", item.id === id);
@@ -1193,7 +1261,10 @@ async function closeTab(tab) {
   disposeTab(tab);
 
   if (wasActive) {
-    const next = tabList().pop() || null;
+    const next =
+      tabList()
+        .filter((item) => item.workspacePath === tab.workspacePath)
+        .pop() || null;
     if (next) {
       switchTab(next.id);
     } else {
@@ -1202,6 +1273,8 @@ async function closeTab(tab) {
       renderSessions();
       updateStatus();
       updateApplyButton();
+      $("#terminal-empty-text").textContent =
+        "Bu workspace'te açık oturum yok. Yeni session başlat veya başka workspace'e geç.";
       $("#terminal-empty").classList.remove("hidden");
     }
   } else {
@@ -1272,7 +1345,7 @@ async function bindEvents() {
       loadSessions();
     }
     if (event.metaKey && /^[1-9]$/.test(event.key)) {
-      const tab = tabList()[Number(event.key) - 1];
+      const tab = visibleTabs()[Number(event.key) - 1];
       if (tab) {
         event.preventDefault();
         switchTab(tab.id);
@@ -1364,6 +1437,17 @@ async function boot() {
         log("smoke: opening files panel");
         setPanel("files");
       }, 3200);
+      setTimeout(async () => {
+        for (const workspace of appState.workspaces) {
+          await selectWorkspace(workspace.id);
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          log(
+            `smoke: workspace=${workspace.name} visible=${visibleTabs().length} active=${
+              activeTab()?.workspaceName || "none"
+            }`
+          );
+        }
+      }, 5000);
     }
   } catch (error) {
     log(`smoke check failed: ${error}`);
