@@ -11,6 +11,7 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - Effort: `low`, `medium`, `high`, `xhigh`, `max`, `ultracode` (`ultracode` = xhigh + dinamik workflow).
 - Her session kendi sekmesinde gömülü terminal (xterm.js + PTY) açar; **tek pencerede, farklı workspace'ler dahil birden fazla session aynı anda** çalışır.
 - **Shift+Enter** yeni satır, Enter gönderir.
+- **Görev bildirimi:** Claude bir turu bitirdiğinde Dock ikonunda rozet + zıplama, sekme üstünde “görev tamamlandı” şeridi ve sekmede ✓ işareti gösterilir.
 - Session listesi: ilk insan mesajı, başlangıç zamanı ve son aktivite; tıklayınca `--resume` ile devam eder.
 - **Session taşıma:** session'ı sağ panelden bir workspace'e sürükleyip bırakınca JSONL, varsa `tool-results` klasörü ve içindeki `cwd` alanları hedef workspace'e taşınır; kaynak dosyanın yedeği alınır.
 - **Dosyalar:** sağ paneldeki “Dosyalar” sekmesi workspace'i gezdirir; metin dosyaları önizlenir (ilk 256 KB), ikili dosyalar işaretlenir.
@@ -79,6 +80,7 @@ ollama launch claude --yes --model <model> -- --effort <effort> [--resume <sessi
 
 - Workspace/tercih durumu: `~/Library/Application Support/com.niyo.claudeworkspace/state.json`
 - Teşhis: aynı klasördeki `boot.log` (her açılışta sıfırlanır)
+- Görev hook'ları: aynı klasördeki `hooks/` (`settings-<oturum>.json` oturum kapanınca silinir; `notify.sh` paylaşılır, `events.log` uygulama tarafından boşaltılır). Hook, oturuma `--settings` ile eklenir; kullanıcı ayarlarınız korunur.
 - Session'lar normalde yalnızca **okunur**: `~/.claude/projects/<proje>/*.jsonl`. Taşıma yapıldığında dosya hedef proje klasörüne yazılır ve kaynakta `<session-id>.jsonl.bak.<zaman>` yedeği bırakılır.
 - Dosya ağacı yalnızca seçili workspace içinde gezinir; `..` ve workspace dışına çıkan symlink'ler reddedilir. `.git`, `node_modules`, `target`, `.venv`, `__pycache__` gibi ağır klasörler listede gösterilmez.
 - Model listesi için `ollama.com` API'sine yalnızca yerel Ollama API anahtarıyla istek atılır. Session içerikleri hiçbir yere gönderilmez.
@@ -89,6 +91,7 @@ ollama launch claude --yes --model <model> -- --effort <effort> [--resume <sessi
 - Sekmeler uygulama kapanınca kapanır; Claude Code session dosyaları kalır ve listeden resume edilir.
 - Session silme/düzenleme yok; dosyalar Claude Code'a aittir. Taşıma yalnızca uygulamanın gördüğü oturumlar içindir; başka bir terminalde açık session'ı taşımak dosyayı bozabilir.
 - Dosya önizleme düz metindir; görsel/PDF/ikili önizleme ve sözdizimi renklendirmesi yoktur.
+- Bildirim yalnızca uygulama açıkken çalışır; Notification Center'a gönderilmez. Dock rozeti, Dock zıplaması ve uygulama içi şerit kullanılır. Her tamamlanan turda tetiklenir.
 - `ultracode`, Claude Code tarafında workflow'ların açık ve modelin destekli olmasını gerektirir. Desteklenmezse Claude Code kendi uyarısını verir.
 - Gömülü terminalde xterm.js screen-reader modu etkin değil.
 

@@ -52,9 +52,18 @@
                 <option value="ultracode" title="xhigh + dinamik workflow orkestrasyonu">ultracode</option>
               </select>
             </label>
+            <button id="apply-session" class="secondary-btn" disabled title="Model/effort değişikliğini açık oturuma gönder">Uygula</button>
             <button id="new-session" class="primary-btn">Yeni session</button>
           </div>
         </header>
+
+        <div id="task-banner" class="task-banner" hidden role="status">
+          <button id="task-banner-main" class="task-banner-main" type="button">
+            <span class="task-banner-icon">✓</span>
+            <span id="task-banner-text"></span>
+          </button>
+          <button id="task-banner-close" class="icon-btn" title="Bildirimi temizle" aria-label="Görev bildirimini temizle">×</button>
+        </div>
 
         <div id="tab-bar" class="tab-bar" role="tablist" hidden></div>
 

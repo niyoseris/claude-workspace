@@ -60,6 +60,7 @@ let saveTimer = null;
 let rightPanel = "sessions";
 let filesDirty = true;
 let fileLoadToken = 0;
+let lastTaskTabId = null;
 
 /** id -> { id, workspacePath, workspaceName, model, effort, resumeId, ended, exitCode, terminal, fitAddon, pane } */
 const terminals = new Map();
@@ -125,6 +126,7 @@ function renderWorkspaces() {
   for (const workspace of appState.workspaces) {
     const row = document.createElement("div");
     row.className = "workspace-item" + (workspace.id === selectedId ? " active" : "");
+    row.dataset.workspaceId = workspace.id;
     row.setAttribute("role", "listitem");
 
     const main = document.createElement("button");
@@ -272,6 +274,12 @@ async function moveSessionTo(payload, workspace) {
   }
 
   const session = sessions.find((item) => item.id === sessionId);
+  if (session?.lastActive && Date.now() - session.lastActive < 60000) {
+    setStatus(
+      "Bu session az önce aktif. Başka bir terminalde açıksa önce kapat; açık session taşınırsa sonraki mesajlar kaybolur."
+    );
+    return;
+  }
   const title = session?.title || sessionId.slice(0, 8);
   let confirmed = false;
   try {
@@ -478,22 +486,31 @@ function renderSessions() {
     item.className = "session-item" + (live ? " active" : "");
     item.title = `${session.id}\n${session.startedAt || ""}\nSürükleyerek başka workspace'e taşı`;
     item.setAttribute("role", "listitem");
-    item.draggable = true;
-    item.addEventListener("dragstart", (event) => {
-      const workspace = selectedWorkspace();
-      if (!workspace) return;
-      const payload = {
-        sessionId: session.id,
-        sourceWorkspace: workspace.path,
-        title: session.title,
-      };
-      event.dataTransfer.effectAllowed = "move";
-      const serialized = JSON.stringify(payload);
-      event.dataTransfer.setData("application/x-claude-session", serialized);
-      event.dataTransfer.setData("text/plain", serialized);
-      item.classList.add("dragging");
+
+    let suppressClick = false;
+    item.addEventListener("click", (event) => {
+      if (suppressClick) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      resumeSession(session);
     });
-    item.addEventListener("dragend", () => item.classList.remove("dragging"));
+    item.addEventListener("pointerdown", (event) => {
+      startSessionDrag(
+        event,
+        item,
+        session,
+        () => {
+          suppressClick = true;
+        },
+        () => {
+          setTimeout(() => {
+            suppressClick = false;
+          }, 120);
+        }
+      );
+    });
 
     const title = document.createElement("span");
     title.className = "session-title";
@@ -523,9 +540,81 @@ function renderSessions() {
     meta.append(last);
 
     item.append(title, meta);
-    item.addEventListener("click", () => resumeSession(session));
     list.append(item);
   }
+}
+
+function startSessionDrag(event, item, session, onDragStart, onDragEnd) {
+  if (event.button !== 0) return;
+  const workspace = selectedWorkspace();
+  if (!workspace) return;
+
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const pointerId = event.pointerId;
+  const payload = {
+    sessionId: session.id,
+    sourceWorkspace: workspace.path,
+    title: session.title,
+  };
+
+  let active = false;
+  let ghost = null;
+  let lastRow = null;
+
+  const move = (moveEvent) => {
+    if (moveEvent.pointerId !== pointerId) return;
+    if (!active) {
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 6) {
+        return;
+      }
+      active = true;
+      onDragStart();
+      item.classList.add("dragging");
+      ghost = document.createElement("div");
+      ghost.className = "drag-ghost";
+      ghost.textContent = session.title || session.id.slice(0, 8);
+      document.body.append(ghost);
+    }
+
+    moveEvent.preventDefault();
+    ghost.style.left = `${moveEvent.clientX + 14}px`;
+    ghost.style.top = `${moveEvent.clientY + 12}px`;
+
+    const element = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+    const row = element?.closest?.(".workspace-item") || null;
+    if (row !== lastRow) {
+      lastRow?.classList.remove("drop-target");
+      row?.classList.add("drop-target");
+      lastRow = row;
+    }
+  };
+
+  const finish = async (upEvent) => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", finish);
+    document.removeEventListener("pointercancel", finish);
+    if (!active) return;
+
+    upEvent.preventDefault();
+    const element = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+    const row = element?.closest?.(".workspace-item") || null;
+    lastRow?.classList.remove("drop-target");
+    ghost?.remove();
+    item.classList.remove("dragging");
+    onDragEnd();
+
+    if (row?.dataset.workspaceId) {
+      const target = appState.workspaces.find(
+        (workspace) => workspace.id === row.dataset.workspaceId
+      );
+      if (target) await moveSessionTo(payload, target);
+    }
+  };
+
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", finish);
+  document.addEventListener("pointercancel", finish);
 }
 
 async function loadSessions() {
@@ -741,6 +830,94 @@ function updateStatus() {
   }
 }
 
+function unreadTabs() {
+  return tabList().filter((tab) => tab.unread);
+}
+
+function updateDockBadge() {
+  invoke("set_dock_badge", { count: unreadTabs().length }).catch(() => {});
+}
+
+function renderTaskBanner() {
+  const banner = $("#task-banner");
+  const unread = unreadTabs();
+  if (!unread.length) {
+    banner.hidden = true;
+    return;
+  }
+  const latest =
+    unread.find((tab) => tab.id === lastTaskTabId) || unread[unread.length - 1];
+  $("#task-banner-text").textContent =
+    unread.length === 1
+      ? `${latest.workspaceName} · görev tamamlandı · ${relativeTime(latest.completedAt)}`
+      : `${unread.length} görev tamamlandı · son: ${latest.workspaceName}`;
+  banner.hidden = false;
+}
+
+function handleTaskDone(sessionId) {
+  const tab = terminals.get(sessionId);
+  if (tab) {
+    tab.completedAt = Date.now();
+    // Kullanıcı o an bu sekmede ve uygulama öndeyse banner'a gerek yok.
+    if (!(document.hasFocus() && activeTabId === sessionId)) {
+      tab.unread = true;
+      lastTaskTabId = sessionId;
+    }
+  }
+  log(
+    `task done: ${sessionId} tab=${Boolean(tab)} unread=${unreadTabs().length} active=${
+      activeTabId === sessionId
+    } focus=${document.hasFocus()}`
+  );
+  renderTabs();
+  renderTaskBanner();
+  updateDockBadge();
+}
+
+function updateApplyButton() {
+  const tab = activeTab();
+  $("#apply-session").disabled = !(tab && !tab.ended);
+}
+
+async function applyToActiveSession() {
+  const tab = activeTab();
+  if (!tab || tab.ended) {
+    setStatus("Açık bir oturum yok.");
+    return;
+  }
+
+  const model = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
+  const effort = $("#effort-select").value || DEFAULT_EFFORT;
+  const commands = [];
+  if (model !== tab.model) commands.push(`/model ${model}`);
+  if (effort !== tab.effort) commands.push(`/effort ${effort}`);
+  if (commands.length === 0) {
+    setStatus("Model ve effort zaten aynı.");
+    return;
+  }
+
+  try {
+    for (let index = 0; index < commands.length; index += 1) {
+      if (index > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+      }
+      await invoke("pty_write", { id: tab.id, data: `${commands[index]}\r` });
+    }
+    tab.model = model;
+    tab.effort = effort;
+    appState.lastModel = model;
+    appState.lastEffort = effort;
+    scheduleSave();
+    renderTabs();
+    updateStatus();
+    updateApplyButton();
+    tab.terminal.focus();
+    setStatus(`Aktif oturuma gönderildi: ${commands.join(" · ")}`);
+  } catch (error) {
+    setStatus(`Komut gönderilemedi: ${error}`);
+  }
+}
+
 function renderTabs() {
   const bar = $("#tab-bar");
   bar.hidden = terminals.size === 0;
@@ -751,7 +928,8 @@ function renderTabs() {
     item.className =
       "tab-item" +
       (tab.id === activeTabId ? " active" : "") +
-      (tab.ended ? " ended" : "");
+      (tab.ended ? " ended" : "") +
+      (tab.unread ? " completed" : "");
     item.setAttribute("role", "tab");
     item.setAttribute("aria-selected", tab.id === activeTabId ? "true" : "false");
     item.title = `${tab.workspaceName}\n${tab.model} · effort=${tab.effort}${
@@ -771,6 +949,13 @@ function renderTabs() {
     label.textContent = `${tab.workspaceName} · ${shortModel(tab.model)}`;
 
     main.append(dot, label);
+    if (tab.unread) {
+      const check = document.createElement("span");
+      check.className = "tab-check";
+      check.textContent = "✓";
+      check.title = "Görev tamamlandı";
+      main.append(check);
+    }
 
     const close = document.createElement("button");
     close.type = "button";
@@ -803,13 +988,19 @@ function switchTab(id, focus = true) {
   const tab = terminals.get(id);
   if (!tab) return;
   activeTabId = id;
+  if (tab.unread) tab.unread = false;
   for (const item of tabList()) {
     item.pane.classList.toggle("active", item.id === id);
   }
   $("#terminal-empty").classList.add("hidden");
+  $("#model-input").value = tab.model;
+  $("#effort-select").value = tab.effort;
   renderTabs();
   renderSessions();
+  renderTaskBanner();
+  updateDockBadge();
   updateStatus();
+  updateApplyButton();
   requestAnimationFrame(() => {
     fitTerminal(tab);
     if (focus) tab.terminal.focus();
@@ -960,6 +1151,7 @@ async function startSession(resumeId = null) {
     tab.terminal.writeln(`\r\n\x1b[31mBaşlatılamadı: ${String(error)}\x1b[0m`);
     renderTabs();
     updateStatus();
+    updateApplyButton();
     setStatus("Claude Code başlatılamadı.");
   }
 }
@@ -1009,13 +1201,17 @@ async function closeTab(tab) {
       renderTabs();
       renderSessions();
       updateStatus();
+      updateApplyButton();
       $("#terminal-empty").classList.remove("hidden");
     }
   } else {
     renderTabs();
     renderSessions();
     updateStatus();
+    updateApplyButton();
   }
+  renderTaskBanner();
+  updateDockBadge();
 }
 
 /* ── Events and boot ────────────────────────────────────── */
@@ -1024,6 +1220,7 @@ async function bindEvents() {
   $("#add-workspace").addEventListener("click", addWorkspace);
   $("#add-workspace-wide").addEventListener("click", addWorkspace);
   $("#new-session").addEventListener("click", () => startSession());
+  $("#apply-session").addEventListener("click", applyToActiveSession);
   $("#refresh-panel").addEventListener("click", () => {
     if (rightPanel === "files") renderFileTree();
     else loadSessions();
@@ -1034,6 +1231,17 @@ async function bindEvents() {
   $("#file-modal-close").addEventListener("click", closeFileModal);
   $("#file-modal").addEventListener("click", (event) => {
     if (event.target === $("#file-modal")) closeFileModal();
+  });
+  $("#task-banner-main").addEventListener("click", () => {
+    const unread = unreadTabs();
+    const tab = unread.find((item) => item.id === lastTaskTabId) || unread[0];
+    if (tab) switchTab(tab.id);
+  });
+  $("#task-banner-close").addEventListener("click", () => {
+    for (const tab of unreadTabs()) tab.unread = false;
+    renderTabs();
+    renderTaskBanner();
+    updateDockBadge();
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeFileModal();
@@ -1072,6 +1280,10 @@ async function bindEvents() {
     }
   });
 
+  await listen("task:done", (event) => {
+    handleTaskDone(event.payload);
+  });
+
   await listen("pty:data", (event) => {
     const tab = terminals.get(event.payload?.id);
     if (!tab || tab.ended) return;
@@ -1094,6 +1306,7 @@ async function bindEvents() {
     );
     renderTabs();
     updateStatus();
+    updateApplyButton();
     setTimeout(() => loadSessions(), 800);
   });
 
@@ -1121,6 +1334,9 @@ async function boot() {
   renderHeader();
   renderTabs();
   updateStatus();
+  updateApplyButton();
+  renderTaskBanner();
+  updateDockBadge();
 
   const saved = appState.workspaces.find((workspace) => workspace.id === appState.lastWorkspaceId);
   if (saved) await selectWorkspace(saved.id, true);
@@ -1154,7 +1370,10 @@ async function boot() {
   }
 
   setInterval(() => {
-    if (!document.hidden) loadSessions();
+    if (!document.hidden) {
+      loadSessions();
+      renderTaskBanner();
+    }
   }, 20000);
 }
 
