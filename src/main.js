@@ -1,0 +1,873 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open, ask } from "@tauri-apps/plugin-dialog";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
+import "./style.css";
+
+const $ = (selector) => document.querySelector(selector);
+
+function log(line) {
+  invoke("debug_log", { line: String(line) }).catch(() => {});
+}
+
+window.addEventListener("error", (event) => {
+  log(`window.error: ${event.message} @ ${event.filename}:${event.lineno}`);
+});
+window.addEventListener("unhandledrejection", (event) => {
+  log(`unhandledrejection: ${event.reason}`);
+});
+log("module loaded");
+
+const DEFAULT_MODEL = "deepseek-v4.1-flash:cloud";
+const DEFAULT_EFFORT = "high";
+
+const TERM_THEME = {
+  background: "#ffffff",
+  foreground: "#24292f",
+  cursor: "#0969da",
+  cursorAccent: "#ffffff",
+  selectionBackground: "#cfe8ff",
+  black: "#24292f",
+  red: "#cf222e",
+  green: "#116329",
+  yellow: "#7d4e00",
+  blue: "#0969da",
+  magenta: "#8250df",
+  cyan: "#1b7c83",
+  white: "#6e7781",
+  brightBlack: "#57606a",
+  brightRed: "#a40e26",
+  brightGreen: "#1a7f37",
+  brightYellow: "#7d4e00",
+  brightBlue: "#218bff",
+  brightMagenta: "#a475f9",
+  brightCyan: "#3192aa",
+  brightWhite: "#8c959f",
+};
+
+let appState = {
+  workspaces: [],
+  lastModel: null,
+  lastEffort: DEFAULT_EFFORT,
+  lastWorkspaceId: null,
+};
+let selectedId = null;
+let sessions = [];
+let loadingSessions = false;
+let saveTimer = null;
+
+/** id -> { id, workspacePath, workspaceName, model, effort, resumeId, ended, exitCode, terminal, fitAddon, pane } */
+const terminals = new Map();
+let activeTabId = null;
+
+function activeTab() {
+  return activeTabId ? terminals.get(activeTabId) : null;
+}
+
+function tabList() {
+  return [...terminals.values()];
+}
+
+function liveTabCount() {
+  return tabList().filter((tab) => !tab.ended).length;
+}
+
+function shortModel(model) {
+  return String(model || "").replace(/:cloud$/, "").replace(/-cloud$/, "");
+}
+
+function setStatus(text) {
+  $("#status").textContent = text;
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    invoke("save_state", { state: appState }).catch((error) => {
+      setStatus(`Ayarlar kaydedilemedi: ${error}`);
+    });
+  }, 120);
+}
+
+function selectedWorkspace() {
+  return appState.workspaces.find((workspace) => workspace.id === selectedId) || null;
+}
+
+function normalizeState(raw) {
+  const state = raw || {};
+  return {
+    workspaces: Array.isArray(state.workspaces) ? state.workspaces : [],
+    lastModel: state.lastModel || null,
+    lastEffort: state.lastEffort || DEFAULT_EFFORT,
+    lastWorkspaceId: state.lastWorkspaceId || null,
+  };
+}
+
+/* ── Workspaces ─────────────────────────────────────────── */
+
+function renderWorkspaces() {
+  const list = $("#workspace-list");
+  list.replaceChildren();
+
+  if (appState.workspaces.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-list";
+    empty.textContent = "Henüz workspace yok. Bir klasör ekle.";
+    list.append(empty);
+    return;
+  }
+
+  for (const workspace of appState.workspaces) {
+    const row = document.createElement("div");
+    row.className = "workspace-item" + (workspace.id === selectedId ? " active" : "");
+    row.setAttribute("role", "listitem");
+
+    const main = document.createElement("button");
+    main.className = "ws-main";
+    main.type = "button";
+    main.title = workspace.path;
+
+    const name = document.createElement("span");
+    name.className = "ws-name";
+    name.textContent = workspace.name;
+
+    const path = document.createElement("span");
+    path.className = "ws-path";
+    path.textContent = compactPath(workspace.path);
+
+    main.append(name, path);
+    main.addEventListener("click", () => selectWorkspace(workspace.id));
+
+    const remove = document.createElement("button");
+    remove.className = "ws-remove";
+    remove.type = "button";
+    remove.title = "Workspace'i kaldır";
+    remove.setAttribute("aria-label", `${workspace.name} workspace'ini kaldır`);
+    remove.textContent = "×";
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      removeWorkspace(workspace);
+    });
+
+    row.append(main, remove);
+    list.append(row);
+  }
+}
+
+function compactPath(path) {
+  if (!path) return "—";
+  const parts = path.split("/").filter(Boolean);
+  if (parts.length <= 3) return path;
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
+function renderHeader() {
+  const workspace = selectedWorkspace();
+  $("#workspace-name").textContent = workspace ? workspace.name : "Workspace seç";
+  $("#workspace-path").textContent = workspace ? workspace.path : "—";
+  $("#new-session").disabled = !workspace;
+}
+
+async function selectWorkspace(id, persist = true) {
+  const workspace = appState.workspaces.find((item) => item.id === id);
+  if (!workspace) return;
+  selectedId = id;
+  workspace.lastUsed = Date.now();
+  appState.lastWorkspaceId = id;
+  if (persist) scheduleSave();
+  renderWorkspaces();
+  renderHeader();
+  await loadSessions();
+  updateStatus();
+  if (!activeTab()) {
+    $("#terminal-empty-text").textContent = "Bir session başlat veya sağdan devam et.";
+  }
+}
+
+async function addWorkspace() {
+  let picked;
+  try {
+    picked = await open({
+      directory: true,
+      multiple: false,
+      title: "Claude Code çalışma klasörü seç",
+    });
+  } catch (error) {
+    setStatus(`Klasör seçilemedi: ${error}`);
+    return;
+  }
+  if (!picked || Array.isArray(picked)) return;
+
+  const existing = appState.workspaces.find((workspace) => workspace.path === picked);
+  if (existing) {
+    await selectWorkspace(existing.id);
+    return;
+  }
+
+  const parts = picked.split("/").filter(Boolean);
+  const workspace = {
+    id: crypto.randomUUID(),
+    path: picked,
+    name: parts[parts.length - 1] || picked,
+    lastUsed: Date.now(),
+  };
+  appState.workspaces.push(workspace);
+  appState.workspaces.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
+  scheduleSave();
+  await selectWorkspace(workspace.id, false);
+  scheduleSave();
+}
+
+async function removeWorkspace(workspace) {
+  const confirmed = await ask(
+    `"${workspace.name}" workspace listesinden kaldırılsın mı?\n\nKlasör ve session dosyaları silinmez.`,
+    {
+      title: "Claude Workspace",
+      kind: "warning",
+      okLabel: "Kaldır",
+      cancelLabel: "Vazgeç",
+    }
+  );
+  if (!confirmed) return;
+  appState.workspaces = appState.workspaces.filter((item) => item.id !== workspace.id);
+  if (selectedId === workspace.id) {
+    selectedId = appState.workspaces[0]?.id || null;
+    appState.lastWorkspaceId = selectedId;
+  }
+  scheduleSave();
+  renderWorkspaces();
+  renderHeader();
+  if (selectedId) await selectWorkspace(selectedId, false);
+  else {
+    sessions = [];
+    renderSessions();
+    if (!activeTab()) $("#terminal-empty").classList.remove("hidden");
+  }
+}
+
+/* ── Models ─────────────────────────────────────────────── */
+
+async function loadModels() {
+  const input = $("#model-input");
+  const options = $("#model-options");
+  try {
+    const response = await invoke("list_models");
+    const models = Array.isArray(response?.models) ? response.models : [];
+    options.replaceChildren();
+    for (const model of models) {
+      const option = document.createElement("option");
+      option.value = model.name;
+      if (model.source) option.label = model.source;
+      options.append(option);
+    }
+    input.value = appState.lastModel || DEFAULT_MODEL;
+    $("#model-warning").textContent = response?.warning || "";
+    log(`models: ${models.length}${response?.warning ? ` (${response.warning})` : ""}`);
+  } catch (error) {
+    input.value = appState.lastModel || DEFAULT_MODEL;
+    $("#model-warning").textContent = `Model listesi alınamadı: ${error}`;
+    for (const name of fallbackModels()) {
+      const option = document.createElement("option");
+      option.value = name;
+      options.append(option);
+    }
+  }
+}
+
+function fallbackModels() {
+  return [
+    DEFAULT_MODEL,
+    "deepseek-v4-pro",
+    "glm-5.3-flash:cloud",
+    "glm-5.3",
+    "kimi-k3.1-pro:cloud",
+    "gemma4:31b-cloud",
+    "qwen3.8:27b",
+    "minimax-m3.1-flash",
+  ];
+}
+
+/* ── Sessions ───────────────────────────────────────────── */
+
+function formatDate(iso) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("tr-TR", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+function relativeTime(ms) {
+  if (!ms) return "—";
+  const diff = Math.max(0, Date.now() - ms);
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return "az önce";
+  if (minutes < 60) return `${minutes} dk önce`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} sa önce`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} gün önce`;
+  return new Intl.DateTimeFormat("tr-TR", { day: "2-digit", month: "short" }).format(new Date(ms));
+}
+
+function liveTabForSession(sessionId) {
+  return tabList().find((tab) => tab.resumeId === sessionId && !tab.ended) || null;
+}
+
+function parseTime(value) {
+  const time = Date.parse(value || "");
+  return Number.isNaN(time) ? null : time;
+}
+
+/**
+ * Yeni açılan bir sekmenin Claude session dosyası biraz gecikmeyle oluşur.
+ * Dosya göründüğünde sekmeye bağla; böylece listeden tıklamak aynı session'ı
+ * ikinci kez açmaz, var olan sekmeye geçer.
+ */
+function linkNewTabsToSessions() {
+  const workspace = selectedWorkspace();
+  if (!workspace) return;
+
+  const used = new Set(tabList().map((tab) => tab.resumeId).filter(Boolean));
+  let changed = false;
+
+  for (const tab of tabList()) {
+    if (tab.resumeId || tab.ended || tab.workspacePath !== workspace.path) continue;
+    const candidates = sessions
+      .filter((session) => !used.has(session.id))
+      .map((session) => ({
+        session,
+        at: parseTime(session.startedAt) ?? session.lastActive,
+      }))
+      .filter(
+        ({ at }) =>
+          at >= tab.startedAt - 5000 && at <= Date.now() + 5000
+      )
+      .sort(
+        (left, right) =>
+          Math.abs(left.at - tab.startedAt) - Math.abs(right.at - tab.startedAt)
+      );
+
+    const picked = candidates[0]?.session;
+    if (picked) {
+      tab.resumeId = picked.id;
+      used.add(picked.id);
+      changed = true;
+    }
+  }
+
+  if (changed) renderTabs();
+}
+
+function renderSessions() {
+  const list = $("#session-list");
+  list.replaceChildren();
+  $("#session-count").textContent = sessions.length ? String(sessions.length) : "";
+
+  if (!selectedWorkspace()) {
+    const empty = document.createElement("div");
+    empty.className = "empty-list";
+    empty.textContent = "Önce bir workspace seç.";
+    list.append(empty);
+    return;
+  }
+
+  if (sessions.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-list";
+    empty.textContent = "Bu klasörde henüz session yok. “Yeni session” ile başla.";
+    list.append(empty);
+    return;
+  }
+
+  for (const session of sessions) {
+    const live = liveTabForSession(session.id);
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "session-item" + (live ? " active" : "");
+    item.title = `${session.id}\n${session.startedAt || ""}`;
+    item.setAttribute("role", "listitem");
+
+    const title = document.createElement("span");
+    title.className = "session-title";
+    title.textContent = session.title || "Yeni session";
+
+    const meta = document.createElement("span");
+    meta.className = "session-meta";
+
+    if (live) {
+      const dot = document.createElement("span");
+      dot.className = "live-dot";
+      dot.title = "Açık";
+      meta.append(dot);
+    }
+
+    const started = document.createElement("span");
+    started.textContent = formatDate(session.startedAt);
+    meta.append(started);
+
+    const separator = document.createElement("span");
+    separator.className = "dot";
+    separator.textContent = "·";
+    meta.append(separator);
+
+    const last = document.createElement("span");
+    last.textContent = relativeTime(session.lastActive);
+    meta.append(last);
+
+    item.append(title, meta);
+    item.addEventListener("click", () => resumeSession(session));
+    list.append(item);
+  }
+}
+
+async function loadSessions() {
+  const workspace = selectedWorkspace();
+  if (!workspace || loadingSessions) return;
+  loadingSessions = true;
+  try {
+    const result = await invoke("list_sessions", { workspace: workspace.path });
+    sessions = Array.isArray(result) ? result : [];
+    linkNewTabsToSessions();
+    renderSessions();
+    log(`sessions: ${sessions.length}`);
+  } catch (error) {
+    sessions = [];
+    renderSessions();
+    setStatus(`Session listesi alınamadı: ${error}`);
+  } finally {
+    loadingSessions = false;
+  }
+}
+
+/* ── Terminal tabs ──────────────────────────────────────── */
+
+function fitTerminal(tab) {
+  if (!tab) return;
+  try {
+    tab.fitAddon.fit();
+  } catch {
+    /* pane henüz ölçülmedi */
+  }
+}
+
+function updateStatus() {
+  const tab = activeTab();
+  const live = liveTabCount();
+  if (tab) {
+    const parts = [tab.workspaceName, shortModel(tab.model), `effort=${tab.effort}`];
+    if (tab.ended) parts.push("kapandı");
+    if (live > 1) parts.push(`${live} açık`);
+    setStatus(parts.join(" · "));
+  } else if (live > 0) {
+    setStatus(`${live} oturum açık`);
+  } else {
+    setStatus("Hazır");
+  }
+}
+
+function renderTabs() {
+  const bar = $("#tab-bar");
+  bar.hidden = terminals.size === 0;
+  bar.replaceChildren();
+
+  for (const tab of tabList()) {
+    const item = document.createElement("div");
+    item.className =
+      "tab-item" +
+      (tab.id === activeTabId ? " active" : "") +
+      (tab.ended ? " ended" : "");
+    item.setAttribute("role", "tab");
+    item.setAttribute("aria-selected", tab.id === activeTabId ? "true" : "false");
+    item.title = `${tab.workspaceName}\n${tab.model} · effort=${tab.effort}${
+      tab.resumeId ? `\nresume: ${tab.resumeId}` : ""
+    }`;
+
+    const main = document.createElement("button");
+    main.type = "button";
+    main.className = "tab-main";
+    main.addEventListener("click", () => switchTab(tab.id));
+
+    const dot = document.createElement("span");
+    dot.className = "tab-dot";
+
+    const label = document.createElement("span");
+    label.className = "tab-label";
+    label.textContent = `${tab.workspaceName} · ${shortModel(tab.model)}`;
+
+    main.append(dot, label);
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "tab-close";
+    close.textContent = "×";
+    close.title = "Oturumu kapat";
+    close.setAttribute("aria-label", `${tab.workspaceName} oturumunu kapat`);
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeTab(tab);
+    });
+
+    item.append(main, close);
+    bar.append(item);
+  }
+
+  if (terminals.size > 0) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "tab-add";
+    add.textContent = "+";
+    add.title = "Yeni session";
+    add.setAttribute("aria-label", "Yeni session");
+    add.addEventListener("click", () => startSession());
+    bar.append(add);
+  }
+}
+
+function switchTab(id, focus = true) {
+  const tab = terminals.get(id);
+  if (!tab) return;
+  activeTabId = id;
+  for (const item of tabList()) {
+    item.pane.classList.toggle("active", item.id === id);
+  }
+  $("#terminal-empty").classList.add("hidden");
+  renderTabs();
+  renderSessions();
+  updateStatus();
+  requestAnimationFrame(() => {
+    fitTerminal(tab);
+    if (focus) tab.terminal.focus();
+  });
+}
+
+function createTerminalTab(tab) {
+  const pane = document.createElement("div");
+  pane.className = "terminal-pane";
+  pane.dataset.session = tab.id;
+  $("#terminal-stack").append(pane);
+
+  const terminal = new Terminal({
+    fontFamily: '"SFMono-Regular", "SF Mono", Menlo, Consolas, monospace',
+    fontSize: 12.5,
+    lineHeight: 1.2,
+    cursorBlink: true,
+    cursorStyle: "bar",
+    scrollback: 12000,
+    allowProposedApi: true,
+    theme: TERM_THEME,
+  });
+  const fitAddon = new FitAddon();
+  terminal.loadAddon(fitAddon);
+  terminal.open(pane);
+
+  const isShiftEnter = (event) =>
+    event.key === "Enter" &&
+    event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.isComposing;
+
+  // xterm.js normally sends a plain CR for Shift+Enter, which Claude Code
+  // treats as submit. ESC+CR is Claude Code's newline sequence.
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (!isShiftEnter(event)) return true;
+    event.preventDefault();
+    if (event.type === "keydown" && !tab.ended) {
+      invoke("pty_write", { id: tab.id, data: "\x1b\r" }).catch(() => {});
+    }
+    return false;
+  });
+
+  // Returning false from xterm's handler does not call preventDefault, so the
+  // browser can still emit a stray keypress CR. Block it at the element.
+  const blockShiftEnter = (event) => {
+    if (isShiftEnter(event)) event.preventDefault();
+  };
+  pane.addEventListener("keydown", blockShiftEnter, true);
+  pane.addEventListener("keypress", blockShiftEnter, true);
+
+  terminal.onData((data) => {
+    if (!tab.ended) invoke("pty_write", { id: tab.id, data }).catch(() => {});
+  });
+
+  terminal.onResize(({ cols, rows }) => {
+    if (!tab.ended) invoke("pty_resize", { id: tab.id, cols, rows }).catch(() => {});
+  });
+
+  pane.addEventListener("mousedown", () => terminal.focus());
+
+  tab.terminal = terminal;
+  tab.fitAddon = fitAddon;
+  tab.pane = pane;
+}
+
+function disposeTab(tab) {
+  try {
+    tab.terminal.dispose();
+  } catch {
+    /* zaten kapanmış */
+  }
+  tab.pane.remove();
+  terminals.delete(tab.id);
+  if (activeTabId === tab.id) activeTabId = null;
+}
+
+function printLaunchBanner(tab) {
+  const suffix = tab.resumeId ? `  ·  resume ${tab.resumeId.slice(0, 8)}` : "";
+  tab.terminal.writeln(
+    `\x1b[38;5;28m▶ ${tab.workspaceName}\x1b[0m  \x1b[38;5;244m${tab.model}  ·  effort=${tab.effort}${suffix}\x1b[0m`
+  );
+  tab.terminal.writeln("\x1b[38;5;250m" + "─".repeat(72) + "\x1b[0m");
+}
+
+async function startSession(resumeId = null) {
+  const workspace = selectedWorkspace();
+  if (!workspace) {
+    setStatus("Önce bir workspace seç.");
+    return;
+  }
+
+  if (resumeId) {
+    const live = liveTabForSession(resumeId);
+    if (live) {
+      switchTab(live.id);
+      return;
+    }
+    const ended = tabList().find((tab) => tab.resumeId === resumeId && tab.ended);
+    if (ended) disposeTab(ended);
+  }
+
+  const model = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
+  const effort = $("#effort-select").value || DEFAULT_EFFORT;
+
+  appState.lastModel = model;
+  appState.lastEffort = effort;
+  scheduleSave();
+
+  const tab = {
+    id: crypto.randomUUID(),
+    workspacePath: workspace.path,
+    workspaceName: workspace.name,
+    model,
+    effort,
+    resumeId,
+    ended: false,
+    exitCode: null,
+    startedAt: Date.now(),
+  };
+
+  createTerminalTab(tab);
+  terminals.set(tab.id, tab);
+  switchTab(tab.id);
+  printLaunchBanner(tab);
+  fitTerminal(tab);
+
+  try {
+    log(`pty spawn: model=${model} effort=${effort} resume=${resumeId ? "yes" : "no"}`);
+    await invoke("pty_spawn", {
+      id: tab.id,
+      workspace: workspace.path,
+      model,
+      effort,
+      resume: resumeId,
+      cols: tab.terminal.cols,
+      rows: tab.terminal.rows,
+    });
+    log(`pty spawned: ${tab.id}`);
+    updateStatus();
+    setTimeout(() => loadSessions(), 2200);
+  } catch (error) {
+    tab.ended = true;
+    tab.exitCode = null;
+    log(`pty spawn failed: ${error}`);
+    tab.terminal.writeln(`\r\n\x1b[31mBaşlatılamadı: ${String(error)}\x1b[0m`);
+    renderTabs();
+    updateStatus();
+    setStatus("Claude Code başlatılamadı.");
+  }
+}
+
+function resumeSession(session) {
+  const live = liveTabForSession(session.id);
+  if (live) {
+    switchTab(live.id);
+    return;
+  }
+  startSession(session.id);
+}
+
+async function closeTab(tab) {
+  if (!tab.ended) {
+    let confirmed = false;
+    try {
+      confirmed = await ask(
+        `"${tab.workspaceName}" oturumu kapatılsın mı? Çalışan görev duracak.`,
+        {
+          title: "Claude Workspace",
+          kind: "warning",
+          okLabel: "Kapat",
+          cancelLabel: "Vazgeç",
+        }
+      );
+    } catch {
+      confirmed = false;
+    }
+    if (!confirmed) return;
+    try {
+      await invoke("pty_kill", { id: tab.id });
+    } catch {
+      /* zaten kapanmış */
+    }
+  }
+
+  const wasActive = activeTabId === tab.id;
+  disposeTab(tab);
+
+  if (wasActive) {
+    const next = tabList().pop() || null;
+    if (next) {
+      switchTab(next.id);
+    } else {
+      activeTabId = null;
+      renderTabs();
+      renderSessions();
+      updateStatus();
+      $("#terminal-empty").classList.remove("hidden");
+    }
+  } else {
+    renderTabs();
+    renderSessions();
+    updateStatus();
+  }
+}
+
+/* ── Events and boot ────────────────────────────────────── */
+
+async function bindEvents() {
+  $("#add-workspace").addEventListener("click", addWorkspace);
+  $("#add-workspace-wide").addEventListener("click", addWorkspace);
+  $("#new-session").addEventListener("click", () => startSession());
+  $("#refresh-sessions").addEventListener("click", loadSessions);
+
+  $("#model-input").addEventListener("change", () => {
+    appState.lastModel = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
+    scheduleSave();
+  });
+
+  $("#effort-select").addEventListener("change", () => {
+    appState.lastEffort = $("#effort-select").value || DEFAULT_EFFORT;
+    scheduleSave();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.metaKey && event.key.toLowerCase() === "n") {
+      event.preventDefault();
+      startSession();
+    }
+    if (event.metaKey && event.key.toLowerCase() === "r") {
+      event.preventDefault();
+      loadSessions();
+    }
+    if (event.metaKey && /^[1-9]$/.test(event.key)) {
+      const tab = tabList()[Number(event.key) - 1];
+      if (tab) {
+        event.preventDefault();
+        switchTab(tab.id);
+      }
+    }
+  });
+
+  await listen("pty:data", (event) => {
+    const tab = terminals.get(event.payload?.id);
+    if (!tab || tab.ended) return;
+    const bytes = Array.isArray(event.payload.data)
+      ? new Uint8Array(event.payload.data)
+      : event.payload.data;
+    tab.terminal.write(bytes);
+  });
+
+  await listen("pty:exit", (event) => {
+    const tab = terminals.get(event.payload?.id);
+    if (!tab) return;
+    const code = event.payload?.code;
+    tab.ended = true;
+    tab.exitCode = code ?? null;
+    tab.terminal.writeln(
+      `\r\n\x1b[38;5;244m— oturum kapandı${
+        code === 0 || code == null ? "" : ` (kod ${code})`
+      } —\x1b[0m`
+    );
+    renderTabs();
+    updateStatus();
+    setTimeout(() => loadSessions(), 800);
+  });
+
+  const stack = $("#terminal-stack");
+  const observer = new ResizeObserver(() => fitTerminal(activeTab()));
+  observer.observe(stack);
+  window.addEventListener("resize", () => fitTerminal(activeTab()));
+}
+
+async function boot() {
+  log("boot: start");
+  await bindEvents();
+  log("boot: events bound");
+
+  try {
+    appState = normalizeState(await invoke("load_state"));
+    log(`boot: state loaded (${appState.workspaces.length} workspaces)`);
+  } catch (error) {
+    log(`boot: state failed ${error}`);
+    setStatus(`Ayarlar yüklenemedi: ${error}`);
+  }
+
+  $("#effort-select").value = appState.lastEffort || DEFAULT_EFFORT;
+  renderWorkspaces();
+  renderHeader();
+  renderTabs();
+  updateStatus();
+
+  const saved = appState.workspaces.find((workspace) => workspace.id === appState.lastWorkspaceId);
+  if (saved) await selectWorkspace(saved.id, true);
+  else if (appState.workspaces.length > 0) await selectWorkspace(appState.workspaces[0].id, true);
+  else {
+    renderSessions();
+    setStatus("Başlamak için bir klasör ekle.");
+  }
+
+  await loadModels();
+  fitTerminal(activeTab());
+  log("boot: done");
+
+  try {
+    if (await invoke("smoke_mode")) {
+      log("smoke: launching session 1");
+      setTimeout(() => startSession(), 800);
+      setTimeout(async () => {
+        const other = appState.workspaces.find((workspace) => workspace.id !== selectedId);
+        if (other) await selectWorkspace(other.id);
+        log("smoke: launching session 2 in another workspace");
+        startSession();
+      }, 1900);
+    }
+  } catch (error) {
+    log(`smoke check failed: ${error}`);
+  }
+
+  setInterval(() => {
+    if (!document.hidden) loadSessions();
+  }, 20000);
+}
+
+boot().catch((error) => {
+  log(`boot: fatal ${error}`);
+  setStatus(`Uygulama başlatılamadı: ${error}`);
+});

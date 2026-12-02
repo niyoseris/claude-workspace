@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Claude Workspace</title>
+  </head>
+  <body>
+    <div id="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">›_</div>
+          <div>
+            <h1>Claude Workspace</h1>
+            <p>Ollama Cloud · Claude Code</p>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <span>Workspaces</span>
+          <button id="add-workspace" class="icon-btn" title="Klasör ekle" aria-label="Klasör ekle">+</button>
+        </div>
+        <div id="workspace-list" class="workspace-list" role="list"></div>
+
+        <div class="sidebar-foot">
+          <button id="add-workspace-wide" class="ghost-btn">Klasör ekle…</button>
+          <p class="hint">Seçtiğin klasör Claude Code'un çalışma dizini olur.</p>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="toolbar">
+          <div class="workspace-head">
+            <span id="workspace-name" class="workspace-name">Workspace seç</span>
+            <span id="workspace-path" class="workspace-path">—</span>
+          </div>
+          <div class="controls">
+            <label class="field">
+              <span>Model</span>
+              <input id="model-input" list="model-options" spellcheck="false" autocomplete="off" placeholder="deepseek-v4.1-flash:cloud" />
+              <datalist id="model-options"></datalist>
+            </label>
+            <label class="field field-effort">
+              <span>Effort</span>
+              <select id="effort-select">
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+                <option value="ultracode" title="xhigh + dinamik workflow orkestrasyonu">ultracode</option>
+              </select>
+            </label>
+            <button id="new-session" class="primary-btn">Yeni session</button>
+          </div>
+        </header>
+
+        <div id="tab-bar" class="tab-bar" role="tablist" hidden></div>
+
+        <section class="terminal-wrap">
+          <div id="terminal-stack" class="terminal-stack"></div>
+          <div id="terminal-empty" class="terminal-empty">
+            <div class="empty-mark">›_</div>
+            <p id="terminal-empty-text">Bir session başlat veya sağdan devam et.</p>
+          </div>
+        </section>
+
+        <footer class="statusbar">
+          <span id="status" aria-live="polite">Hazır</span>
+          <span id="model-warning" class="warn"></span>
+        </footer>
+      </main>
+
+      <aside class="sessions-panel">
+        <div class="section-head">
+          <span>Sessions <span id="session-count" class="count"></span></span>
+          <button id="refresh-sessions" class="icon-btn" title="Yenile" aria-label="Session listesini yenile">↻</button>
+        </div>
+        <div id="session-list" class="session-list" role="list"></div>
+      </aside>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

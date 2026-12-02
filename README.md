@@ -1,0 +1,101 @@
+# Claude Workspace
+
+macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Claude Code açar; model ve effort seçimini yönetir; aynı pencerede birden fazla oturum çalıştırır; geçmiş session'ları tarihleriyle listeler ve devam eder.
+
+> Claude Code'un yerine geçmez. Onu başlatan, çalışma klasörünü ve oturumları yöneten bir macOS kabuğudur. Asıl ajan, slash komutları, MCP, hook'lar ve plugin'ler Claude Code'un kendisidir.
+
+## Ne yapar
+
+- Native **klasör seçici** ile workspace ekler; workspace listesi kalıcıdır.
+- Model kutusu Ollama Cloud modellerini `~/.ollama/api_key` ile çeker; yazılabilir, özel model adı kabul eder.
+- Effort: `low`, `medium`, `high`, `xhigh`, `max`, `ultracode` (`ultracode` = xhigh + dinamik workflow).
+- Her session kendi sekmesinde gömülü terminal (xterm.js + PTY) açar; **tek pencerede, farklı workspace'ler dahil birden fazla session aynı anda** çalışır.
+- **Shift+Enter** yeni satır, Enter gönderir.
+- Session listesi: ilk insan mesajı, başlangıç zamanı ve son aktivite; tıklayınca `--resume` ile devam eder.
+- Uygulama yeniden açıldığında son workspace/model/effort korunur.
+
+## Claude Code'dan farkları
+
+| Konu | Claude Code (terminal) | Claude Workspace |
+|---|---|---|
+| Başlatma | `cd proje && claude` | Kayıtlı workspace'i seç, başlat |
+| Model / effort | `--model`, `--effort` | Açılır seçim; `ultracode` dahil |
+| Çoklu iş | Ayrı terminal sekmeleri | **Tek pencerede** sekmeler; farklı workspace'ler paralel |
+| Geçmiş | `claude --resume` + doğru klasör | Tarih + ilk mesaj listesi; tıkla-devam |
+| Ollama | `ollama launch claude` | Aynı komutu uygulama kendisi kurar |
+| Terminal | Kendi terminalin | Gömülü xterm.js + PTY |
+| Slash, MCP, hook, plugin, skill | Claude Code'un içinde | Aynen Claude Code'un içinde; uygulama araya girmez |
+| Session dosyaları | `~/.claude/projects` | Yalnızca okunur; silinmez/değiştirilmez |
+
+### Fark yaratan tasarım kararları
+
+- **Workspace önce gelir:** klasör seçimi ve o klasörün geçmişi tek yerde.
+- **Ajanı yeniden yazmaz:** Claude Code'u resmi giriş noktasından (`ollama launch claude`) başlatır; davranışı taklit etmez.
+- **Çoklu oturum aynı pencerede:** her sekme ayrı PTY, ayrı scrollback; arka plandaki iş durmaz.
+- **Session dosyaları salt okunur:** uygulama geçmişi kendi formatına kopyalamaz.
+
+### Ne değildir
+
+- Claude Code'un fork'u veya yerine geçen bir ajan değil.
+- IDE değil; kod düzenleme, diff/PR ekranı yok.
+- Sohbet geçmişini yeniden çizen bir arayüz değil; terminali ve session listesini yönetir.
+
+## Gereksinimler
+
+- macOS 11+
+- [Ollama](https://ollama.com) ve `ollama launch claude` kurulu
+- Claude Code CLI (`~/.local/bin/claude`)
+- Kaynaktan derlemek için Node.js 20+ ve Rust
+
+## Kurulum ve çalıştırma
+
+```bash
+npm install
+npm run app:build          # .app üretir
+npm run app:open           # üretilen uygulamayı açar
+```
+
+Geliştirme:
+
+```bash
+npm run tauri dev
+```
+
+Çıktı: `src-tauri/target/release/bundle/macos/Claude Workspace.app`
+
+## Uygulamanın çalıştırdığı komut
+
+```text
+ollama launch claude --yes --model <model> -- --effort <effort> [--resume <session-id>]
+```
+
+Çalışma dizini seçilen workspace'tir. `PATH` içine `~/.local/bin`, `/opt/homebrew/bin` ve `/usr/local/bin` eklenir; böylece Finder'dan açılan uygulama `claude` ve `ollama` komutlarını bulur.
+
+## Veri ve gizlilik
+
+- Workspace/tercih durumu: `~/Library/Application Support/com.niyo.claudeworkspace/state.json`
+- Teşhis: aynı klasördeki `boot.log` (her açılışta sıfırlanır)
+- Session'lar yalnızca **okunur**: `~/.claude/projects/<proje>/*.jsonl`
+- Model listesi için `ollama.com` API'sine yalnızca yerel Ollama API anahtarıyla istek atılır. Session içerikleri hiçbir yere gönderilmez.
+
+## Bilinçli sınırlar
+
+- Yalnızca macOS; imzalama/notarization ve otomatik güncelleme yok.
+- Sekmeler uygulama kapanınca kapanır; Claude Code session dosyaları kalır ve listeden resume edilir.
+- Session silme/düzenleme yok; dosyalar Claude Code'a aittir.
+- `ultracode`, Claude Code tarafında workflow'ların açık ve modelin destekli olmasını gerektirir. Desteklenmezse Claude Code kendi uyarısını verir.
+- Gömülü terminalde xterm.js screen-reader modu etkin değil.
+
+## Yapı
+
+```text
+src/                        arayüz (vanilla JS + xterm.js)
+src-tauri/src/pty.rs        PTY ve `ollama launch claude` süreci
+src-tauri/src/sessions.rs   ~/.claude/projects okuma
+src-tauri/src/models.rs     Ollama Cloud model listesi
+src-tauri/src/store.rs      workspace/tercih kalıcılığı
+```
+
+## Lisans
+
+MIT
