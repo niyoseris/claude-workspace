@@ -57,6 +57,9 @@ let selectedId = null;
 let sessions = [];
 let loadingSessions = false;
 let saveTimer = null;
+let rightPanel = "sessions";
+let filesDirty = true;
+let fileLoadToken = 0;
 
 /** id -> { id, workspacePath, workspaceName, model, effort, resumeId, ended, exitCode, terminal, fitAddon, pane } */
 const terminals = new Map();
@@ -152,8 +155,31 @@ function renderWorkspaces() {
     });
 
     row.append(main, remove);
+    bindWorkspaceDrop(row, workspace);
     list.append(row);
   }
+}
+
+function bindWorkspaceDrop(row, workspace) {
+  row.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    row.classList.add("drop-target");
+  });
+  row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
+  row.addEventListener("drop", (event) => {
+    event.preventDefault();
+    row.classList.remove("drop-target");
+    const raw = event.dataTransfer?.getData("application/x-claude-session");
+    if (!raw) return;
+    let payload;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    moveSessionTo(payload, workspace);
+  });
 }
 
 function compactPath(path) {
@@ -174,6 +200,7 @@ async function selectWorkspace(id, persist = true) {
   const workspace = appState.workspaces.find((item) => item.id === id);
   if (!workspace) return;
   selectedId = id;
+  closeFileModal();
   workspace.lastUsed = Date.now();
   appState.lastWorkspaceId = id;
   if (persist) scheduleSave();
@@ -181,6 +208,8 @@ async function selectWorkspace(id, persist = true) {
   renderHeader();
   await loadSessions();
   updateStatus();
+  filesDirty = true;
+  if (rightPanel === "files") renderFileTree();
   if (!activeTab()) {
     $("#terminal-empty-text").textContent = "Bir session başlat veya sağdan devam et.";
   }
@@ -218,6 +247,53 @@ async function addWorkspace() {
   scheduleSave();
   await selectWorkspace(workspace.id, false);
   scheduleSave();
+}
+
+async function moveSessionTo(payload, workspace) {
+  const sessionId = payload?.sessionId;
+  const sourceWorkspace = payload?.sourceWorkspace;
+  if (!sessionId || !sourceWorkspace) return;
+  if (sourceWorkspace === workspace.path) {
+    setStatus("Session zaten bu workspace'te.");
+    return;
+  }
+  if (liveTabForSession(sessionId)) {
+    setStatus("Açık oturum taşınamaz; önce sekmeyi kapat.");
+    return;
+  }
+
+  const session = sessions.find((item) => item.id === sessionId);
+  const title = session?.title || sessionId.slice(0, 8);
+  let confirmed = false;
+  try {
+    confirmed = await ask(
+      `"${title}" session'ı "${workspace.name}" workspace'ine taşınsın mı?\n\nSession dosyası ve varsa tool-results klasörü taşınır; kaynak dosyanın yedeği alınır.`,
+      {
+        title: "Session taşı",
+        kind: "warning",
+        okLabel: "Taşı",
+        cancelLabel: "Vazgeç",
+      }
+    );
+  } catch {
+    confirmed = false;
+  }
+  if (!confirmed) return;
+
+  try {
+    await invoke("move_session", {
+      sourceWorkspace,
+      targetWorkspace: workspace.path,
+      sessionId,
+    });
+    const ended = tabList().find((tab) => tab.resumeId === sessionId && tab.ended);
+    if (ended) await closeTab(ended);
+    setStatus(`Session "${workspace.name}" workspace'ine taşındı.`);
+    await loadSessions();
+    filesDirty = true;
+  } catch (error) {
+    setStatus(`Session taşınamadı: ${error}`);
+  }
 }
 
 async function removeWorkspace(workspace) {
@@ -391,8 +467,26 @@ function renderSessions() {
     const item = document.createElement("button");
     item.type = "button";
     item.className = "session-item" + (live ? " active" : "");
-    item.title = `${session.id}\n${session.startedAt || ""}`;
+    item.title = `${session.id}\n${session.startedAt || ""}\nSürükleyerek başka workspace'e taşı`;
     item.setAttribute("role", "listitem");
+    item.draggable = true;
+    item.addEventListener("dragstart", (event) => {
+      const workspace = selectedWorkspace();
+      if (!workspace) return;
+      const payload = {
+        sessionId: session.id,
+        sourceWorkspace: workspace.path,
+        title: session.title,
+      };
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(
+        "application/x-claude-session",
+        JSON.stringify(payload)
+      );
+      event.dataTransfer.setData("text/plain", session.title || session.id);
+      item.classList.add("dragging");
+    });
+    item.addEventListener("dragend", () => item.classList.remove("dragging"));
 
     const title = document.createElement("span");
     title.className = "session-title";
@@ -444,6 +538,174 @@ async function loadSessions() {
   } finally {
     loadingSessions = false;
   }
+}
+
+/* ── Files ──────────────────────────────────────────────── */
+
+function emptyList(text) {
+  const empty = document.createElement("div");
+  empty.className = "empty-list";
+  empty.textContent = text;
+  return empty;
+}
+
+function formatBytes(size) {
+  if (!size) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function setPanel(panel) {
+  rightPanel = panel;
+  const sessionsActive = panel === "sessions";
+  $("#panel-tab-sessions").classList.toggle("active", sessionsActive);
+  $("#panel-tab-files").classList.toggle("active", !sessionsActive);
+  $("#panel-tab-sessions").setAttribute("aria-selected", sessionsActive ? "true" : "false");
+  $("#panel-tab-files").setAttribute("aria-selected", sessionsActive ? "false" : "true");
+  $("#sessions-view").hidden = !sessionsActive;
+  $("#files-view").hidden = sessionsActive;
+  if (sessionsActive) loadSessions();
+  else if (filesDirty) renderFileTree();
+}
+
+async function renderFileTree() {
+  const tree = $("#file-tree");
+  const workspace = selectedWorkspace();
+  const token = ++fileLoadToken;
+  tree.replaceChildren();
+
+  if (!workspace) {
+    tree.append(emptyList("Önce bir workspace seç."));
+    return;
+  }
+
+  filesDirty = false;
+  tree.append(emptyList("Yükleniyor…"));
+  try {
+    const entries = await invoke("list_dir", { workspace: workspace.path, relative: "" });
+    if (token !== fileLoadToken) return;
+    tree.replaceChildren();
+    if (!entries.length) {
+      tree.append(emptyList("Bu klasör boş."));
+      return;
+    }
+    log(`files: ${entries.length}`);
+    for (const entry of entries) tree.append(fileRow(entry, 0, workspace.path, token));
+  } catch (error) {
+    if (token !== fileLoadToken) return;
+    tree.replaceChildren(emptyList(`Dosyalar okunamadı: ${error}`));
+  }
+}
+
+function fileRow(entry, depth, workspacePath, token) {
+  const wrap = document.createElement("div");
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "file-row";
+  row.style.paddingLeft = `${6 + depth * 14}px`;
+  row.title = entry.path || entry.name;
+
+  const chevron = document.createElement("span");
+  chevron.className = "chevron";
+  chevron.textContent = entry.isDir ? "▸" : "";
+
+  const icon = document.createElement("span");
+  icon.className = "file-icon";
+  icon.textContent = entry.isDir ? "▤" : "·";
+
+  const name = document.createElement("span");
+  name.className = "file-name";
+  name.textContent = entry.name;
+
+  row.append(chevron, icon, name);
+  if (!entry.isDir && entry.size) {
+    const size = document.createElement("span");
+    size.className = "file-size";
+    size.textContent = formatBytes(entry.size);
+    row.append(size);
+  }
+
+  let children = null;
+  let loaded = false;
+
+  row.addEventListener("click", async () => {
+    if (!entry.isDir) {
+      previewFile(entry);
+      return;
+    }
+    if (loaded && children) {
+      children.hidden = !children.hidden;
+      chevron.textContent = children.hidden ? "▸" : "▾";
+      return;
+    }
+
+    loaded = true;
+    chevron.textContent = "▾";
+    children = document.createElement("div");
+    children.className = "file-children";
+    children.append(emptyList("Yükleniyor…"));
+    wrap.append(children);
+    await loadFileChildren(entry.path, depth + 1, children, workspacePath, token);
+  });
+
+  wrap.append(row);
+  return wrap;
+}
+
+async function loadFileChildren(relative, depth, container, workspacePath, token) {
+  try {
+    const entries = await invoke("list_dir", { workspace: workspacePath, relative });
+    if (token !== fileLoadToken) return;
+    container.replaceChildren();
+    if (!entries.length) {
+      container.append(emptyList("Boş klasör."));
+      return;
+    }
+    for (const entry of entries) {
+      container.append(fileRow(entry, depth, workspacePath, token));
+    }
+  } catch (error) {
+    if (token !== fileLoadToken) return;
+    container.replaceChildren(emptyList(`Okunamadı: ${error}`));
+  }
+}
+
+async function previewFile(entry) {
+  const workspace = selectedWorkspace();
+  if (!workspace) return;
+  const modal = $("#file-modal");
+  const title = $("#file-modal-title");
+  const meta = $("#file-modal-meta");
+  const content = $("#file-modal-content");
+
+  title.textContent = entry.path;
+  meta.textContent = "Yükleniyor…";
+  content.textContent = "";
+  modal.hidden = false;
+  $("#file-modal-close").focus();
+
+  try {
+    const preview = await invoke("read_file", {
+      workspace: workspace.path,
+      relative: entry.path,
+    });
+    title.textContent = preview.path;
+    const notes = [formatBytes(preview.size)];
+    if (preview.binary) notes.push("ikili dosya");
+    if (preview.truncated) notes.push("ilk 256 KB");
+    meta.textContent = notes.filter(Boolean).join(" · ");
+    content.textContent = preview.binary
+      ? "İkili dosya — metin önizlemesi yok."
+      : preview.text || "";
+  } catch (error) {
+    meta.textContent = "";
+    content.textContent = `Açılamadı: ${error}`;
+  }
+}
+
+function closeFileModal() {
+  $("#file-modal").hidden = true;
 }
 
 /* ── Terminal tabs ──────────────────────────────────────── */
@@ -755,7 +1017,20 @@ async function bindEvents() {
   $("#add-workspace").addEventListener("click", addWorkspace);
   $("#add-workspace-wide").addEventListener("click", addWorkspace);
   $("#new-session").addEventListener("click", () => startSession());
-  $("#refresh-sessions").addEventListener("click", loadSessions);
+  $("#refresh-panel").addEventListener("click", () => {
+    if (rightPanel === "files") renderFileTree();
+    else loadSessions();
+  });
+
+  $("#panel-tab-sessions").addEventListener("click", () => setPanel("sessions"));
+  $("#panel-tab-files").addEventListener("click", () => setPanel("files"));
+  $("#file-modal-close").addEventListener("click", closeFileModal);
+  $("#file-modal").addEventListener("click", (event) => {
+    if (event.target === $("#file-modal")) closeFileModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeFileModal();
+  });
 
   $("#model-input").addEventListener("change", () => {
     appState.lastModel = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
@@ -857,6 +1132,10 @@ async function boot() {
         log("smoke: launching session 2 in another workspace");
         startSession();
       }, 1900);
+      setTimeout(() => {
+        log("smoke: opening files panel");
+        setPanel("files");
+      }, 3200);
     }
   } catch (error) {
     log(`smoke check failed: ${error}`);

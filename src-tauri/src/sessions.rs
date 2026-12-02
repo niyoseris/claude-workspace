@@ -1,9 +1,9 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -200,6 +200,171 @@ pub async fn list_sessions(workspace: String) -> Result<Vec<SessionInfo>, String
         .map_err(|error| error.to_string())?
 }
 
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+}
+
+fn find_session_file(root: &Path, source: &str, id: &str) -> Option<(PathBuf, PathBuf)> {
+    let filename = format!("{id}.jsonl");
+    let direct_dir = root.join(encode_project_dir(source));
+    let direct_file = direct_dir.join(&filename);
+    if direct_file.is_file() {
+        return Some((direct_dir, direct_file));
+    }
+
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let file = dir.join(&filename);
+        if !file.is_file() {
+            continue;
+        }
+        if let Some(session) = read_session(&file, Some(source)) {
+            if session.id == id {
+                return Some((dir, file));
+            }
+        }
+    }
+    None
+}
+
+fn rewrite_session_cwd(
+    source_file: &Path,
+    target_file: &Path,
+    source_path: &str,
+    target_path: &str,
+) -> Result<(), String> {
+    let reader = BufReader::new(
+        File::open(source_file).map_err(|error| format!("Session açılamadı: {error}"))?,
+    );
+    let tmp = target_file.with_extension("jsonl.tmp");
+    let mut writer = BufWriter::new(
+        File::create(&tmp).map_err(|error| format!("Geçici dosya yazılamadı: {error}"))?,
+    );
+
+    for line in reader.lines() {
+        let line = line.map_err(|error| format!("Session okunamadı: {error}"))?;
+        if line.trim().is_empty() {
+            writer
+                .write_all(b"\n")
+                .map_err(|error| error.to_string())?;
+            continue;
+        }
+
+        match serde_json::from_str::<Value>(&line) {
+            Ok(mut record) => {
+                if record.is_object() {
+                    if record.get("cwd").and_then(|value| value.as_str()) == Some(source_path) {
+                        record["cwd"] = Value::String(target_path.to_string());
+                    }
+                    if record.get("project").and_then(|value| value.as_str()) == Some(source_path) {
+                        record["project"] = Value::String(target_path.to_string());
+                    }
+                }
+                let rewritten =
+                    serde_json::to_string(&record).map_err(|error| error.to_string())?;
+                writer
+                    .write_all(rewritten.as_bytes())
+                    .and_then(|_| writer.write_all(b"\n"))
+                    .map_err(|error| error.to_string())?;
+            }
+            Err(_) => {
+                writer
+                    .write_all(line.as_bytes())
+                    .and_then(|_| writer.write_all(b"\n"))
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    }
+
+    writer
+        .flush()
+        .map_err(|error| format!("Session yazılamadı: {error}"))?;
+    fs::rename(&tmp, target_file)
+        .map_err(|error| format!("Session taşınamadı: {error}"))?;
+    Ok(())
+}
+
+fn move_session_impl(
+    root: &Path,
+    source_workspace: &str,
+    target_workspace: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    if !valid_session_id(session_id) {
+        return Err("Geçersiz session kimliği".to_string());
+    }
+    if same_path(source_workspace, target_workspace) {
+        return Err("Session zaten bu workspace'te".to_string());
+    }
+    let target_root = PathBuf::from(target_workspace)
+        .canonicalize()
+        .map_err(|error| format!("Hedef workspace bulunamadı: {error}"))?;
+    if !target_root.is_dir() {
+        return Err("Hedef workspace bir klasör değil".to_string());
+    }
+
+    let (source_dir, source_file) =
+        find_session_file(root, source_workspace, session_id)
+            .ok_or_else(|| "Session dosyası bulunamadı".to_string())?;
+    let target_dir = root.join(encode_project_dir(target_workspace));
+    fs::create_dir_all(&target_dir)
+        .map_err(|error| format!("Hedef klasör oluşturulamadı: {error}"))?;
+
+    let target_file = target_dir.join(format!("{session_id}.jsonl"));
+    if target_file.exists() {
+        return Err("Bu session hedef workspace'te zaten var".to_string());
+    }
+    let source_session_dir = source_dir.join(session_id);
+    let target_session_dir = target_dir.join(session_id);
+    if source_session_dir.is_dir() && target_session_dir.exists() {
+        return Err("Hedefte aynı session klasörü zaten var".to_string());
+    }
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let backup = source_file.with_extension(format!("jsonl.bak.{timestamp}"));
+    fs::copy(&source_file, &backup)
+        .map_err(|error| format!("Yedek alınamadı: {error}"))?;
+
+    rewrite_session_cwd(
+        &source_file,
+        &target_file,
+        source_workspace,
+        target_workspace,
+    )?;
+
+    if source_session_dir.is_dir() {
+        fs::rename(&source_session_dir, &target_session_dir)
+            .map_err(|error| format!("Session klasörü taşınamadı: {error}"))?;
+    }
+
+    fs::remove_file(&source_file)
+        .map_err(|error| format!("Kaynak session silinemedi (hedefe kopyalandı): {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn move_session(
+    source_workspace: String,
+    target_workspace: String,
+    session_id: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = projects_root().ok_or_else(|| "~/.claude/projects bulunamadı".to_string())?;
+        move_session_impl(&root, &source_workspace, &target_workspace, &session_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +379,52 @@ mod tests {
             encode_project_dir("/Users/alice/Projects/My App 2026-2027"),
             "-Users-alice-Projects-My-App-2026-2027"
         );
+    }
+
+    #[test]
+    fn moves_session_to_another_workspace_and_rewrites_cwd() {
+        let base = std::env::temp_dir().join(format!("cw-move-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let source = base.join("old");
+        let target = base.join("new");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+
+        let id = "11111111-2222-3333-4444-555555555555";
+        let source_string = source.to_string_lossy().to_string();
+        let source_dir = base.join(encode_project_dir(&source_string));
+        fs::create_dir_all(&source_dir).unwrap();
+        let source_file = source_dir.join(format!("{id}.jsonl"));
+        let content = format!(
+            "{}\n{}\nnot json\n",
+            serde_json::json!({"cwd": source_string, "x": 1}),
+            serde_json::json!({"cwd": format!("{source_string}/sub")}),
+        );
+        fs::write(&source_file, content).unwrap();
+        let source_session_dir = source_dir.join(id);
+        fs::create_dir_all(&source_session_dir).unwrap();
+        fs::write(source_session_dir.join("a.txt"), "x").unwrap();
+
+        move_session_impl(
+            &base,
+            &source.to_string_lossy(),
+            &target.to_string_lossy(),
+            id,
+        )
+        .unwrap();
+
+        assert!(!source_file.exists());
+        let target_dir = base.join(encode_project_dir(&target.to_string_lossy()));
+        let moved = fs::read_to_string(target_dir.join(format!("{id}.jsonl"))).unwrap();
+        assert!(moved.contains(&format!("\"cwd\":\"{}\"", target.to_string_lossy())));
+        assert!(moved.contains(&format!("\"cwd\":\"{}/sub\"", source.to_string_lossy())));
+        assert!(target_dir.join(id).join("a.txt").is_file());
+        assert!(fs::read_dir(&source_dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().contains(".jsonl.bak.")));
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

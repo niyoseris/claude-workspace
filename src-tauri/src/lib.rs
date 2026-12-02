@@ -1,3 +1,4 @@
+mod files;
 mod models;
 mod pty;
 mod sessions;
@@ -14,6 +15,9 @@ pub fn run() {
             store::smoke_mode,
             models::list_models,
             sessions::list_sessions,
+            sessions::move_session,
+            files::list_dir,
+            files::read_file,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,

@@ -73,12 +73,33 @@
       </main>
 
       <aside class="sessions-panel">
-        <div class="section-head">
-          <span>Sessions <span id="session-count" class="count"></span></span>
-          <button id="refresh-sessions" class="icon-btn" title="Yenile" aria-label="Session listesini yenile">↻</button>
+        <div class="panel-tabs" role="tablist">
+          <button id="panel-tab-sessions" class="panel-tab active" role="tab" aria-selected="true">
+            Sessions <span id="session-count" class="count"></span>
+          </button>
+          <button id="panel-tab-files" class="panel-tab" role="tab" aria-selected="false">Dosyalar</button>
+          <button id="refresh-panel" class="icon-btn" title="Yenile" aria-label="Paneli yenile">↻</button>
         </div>
-        <div id="session-list" class="session-list" role="list"></div>
+        <div id="sessions-view" class="panel-view">
+          <div id="session-list" class="session-list" role="list"></div>
+        </div>
+        <div id="files-view" class="panel-view" hidden>
+          <div id="file-tree" class="file-tree" role="tree"></div>
+        </div>
       </aside>
+    </div>
+
+    <div id="file-modal" class="file-modal" hidden>
+      <div class="file-modal-card" role="dialog" aria-modal="true" aria-labelledby="file-modal-title">
+        <header class="file-modal-head">
+          <div class="file-modal-heading">
+            <span id="file-modal-title"></span>
+            <span id="file-modal-meta"></span>
+          </div>
+          <button id="file-modal-close" class="icon-btn" title="Kapat" aria-label="Dosya önizlemesini kapat">×</button>
+        </header>
+        <pre id="file-modal-content" class="file-modal-content"></pre>
+      </div>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

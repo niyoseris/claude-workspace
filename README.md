@@ -12,6 +12,8 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - Her session kendi sekmesinde gömülü terminal (xterm.js + PTY) açar; **tek pencerede, farklı workspace'ler dahil birden fazla session aynı anda** çalışır.
 - **Shift+Enter** yeni satır, Enter gönderir.
 - Session listesi: ilk insan mesajı, başlangıç zamanı ve son aktivite; tıklayınca `--resume` ile devam eder.
+- **Session taşıma:** session'ı sağ panelden bir workspace'e sürükleyip bırakınca JSONL, varsa `tool-results` klasörü ve içindeki `cwd` alanları hedef workspace'e taşınır; kaynak dosyanın yedeği alınır.
+- **Dosyalar:** sağ paneldeki “Dosyalar” sekmesi workspace'i gezdirir; metin dosyaları önizlenir (ilk 256 KB), ikili dosyalar işaretlenir.
 - Uygulama yeniden açıldığında son workspace/model/effort korunur.
 
 ## Claude Code'dan farkları
@@ -77,14 +79,16 @@ ollama launch claude --yes --model <model> -- --effort <effort> [--resume <sessi
 
 - Workspace/tercih durumu: `~/Library/Application Support/com.niyo.claudeworkspace/state.json`
 - Teşhis: aynı klasördeki `boot.log` (her açılışta sıfırlanır)
-- Session'lar yalnızca **okunur**: `~/.claude/projects/<proje>/*.jsonl`
+- Session'lar normalde yalnızca **okunur**: `~/.claude/projects/<proje>/*.jsonl`. Taşıma yapıldığında dosya hedef proje klasörüne yazılır ve kaynakta `<session-id>.jsonl.bak.<zaman>` yedeği bırakılır.
+- Dosya ağacı yalnızca seçili workspace içinde gezinir; `..` ve workspace dışına çıkan symlink'ler reddedilir. `.git`, `node_modules`, `target`, `.venv`, `__pycache__` gibi ağır klasörler listede gösterilmez.
 - Model listesi için `ollama.com` API'sine yalnızca yerel Ollama API anahtarıyla istek atılır. Session içerikleri hiçbir yere gönderilmez.
 
 ## Bilinçli sınırlar
 
 - Yalnızca macOS; imzalama/notarization ve otomatik güncelleme yok.
 - Sekmeler uygulama kapanınca kapanır; Claude Code session dosyaları kalır ve listeden resume edilir.
-- Session silme/düzenleme yok; dosyalar Claude Code'a aittir.
+- Session silme/düzenleme yok; dosyalar Claude Code'a aittir. Taşıma yalnızca uygulamanın gördüğü oturumlar içindir; başka bir terminalde açık session'ı taşımak dosyayı bozabilir.
+- Dosya önizleme düz metindir; görsel/PDF/ikili önizleme ve sözdizimi renklendirmesi yoktur.
 - `ultracode`, Claude Code tarafında workflow'ların açık ve modelin destekli olmasını gerektirir. Desteklenmezse Claude Code kendi uyarısını verir.
 - Gömülü terminalde xterm.js screen-reader modu etkin değil.
 
