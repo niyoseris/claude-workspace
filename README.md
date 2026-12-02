@@ -50,6 +50,8 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 ## Kurulum ve çalıştırma
 
 ```bash
+git clone https://github.com/niyoseris/claude-workspace.git
+cd claude-workspace
 npm install
 npm run app:build          # .app üretir
 npm run app:open           # üretilen uygulamayı açar
