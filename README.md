@@ -14,6 +14,7 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - **Görev bildirimi:** Claude bir turu bitirdiğinde Dock ikonunda rozet + zıplama, sekme üstünde “görev tamamlandı” şeridi ve sekmede ✓ işareti gösterilir.
 - **Effort görünürlüğü:** her sekmede ve session satırında effort rozeti (`low…max`, `ultracode`); session dosyasındaki `effort` alanından okunur, session'a dönünce o effort seçilir.
 - **Süreçler:** sağ paneldeki “Süreçler” sekmesi aktif oturumun süreç ağacını (PID, komut, durum, CPU, RSS, süre) 2 saniyede bir yeniler.
+- **UTF-8 terminal:** PTY `LANG`/`LC_ALL`/`LC_CTYPE=en_US.UTF-8` ile açılır; terminalden kopyalanan metin panoya NFC normalize edilerek yazılır (Türkçe karakterler).
 - Session listesi: ilk insan mesajı, başlangıç zamanı, son aktivite ve effort; tıklayınca `--resume` ile devam eder.
 - **Session taşıma:** session'ı sağ panelden bir workspace'e sürükleyip bırakınca JSONL, varsa `tool-results` klasörü ve içindeki `cwd` alanları hedef workspace'e taşınır; kaynak dosyanın yedeği alınır.
 - **Dosyalar:** sağ paneldeki “Dosyalar” sekmesi workspace'i gezdirir; metin dosyaları önizlenir (ilk 256 KB), ikili dosyalar işaretlenir.

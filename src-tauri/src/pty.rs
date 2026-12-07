@@ -59,6 +59,18 @@ fn path_environment() -> String {
     )
 }
 
+fn utf8_locale() -> String {
+    for key in ["LC_ALL", "LANG", "LC_CTYPE"] {
+        if let Ok(value) = std::env::var(key) {
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("utf-8") || lower.contains("utf8") {
+                return value;
+            }
+        }
+    }
+    "en_US.UTF-8".to_string()
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -353,6 +365,10 @@ pub fn pty_spawn(
         command.env(key, value);
     }
     command.env("PATH", path_environment());
+    let locale = utf8_locale();
+    command.env("LANG", &locale);
+    command.env("LC_ALL", &locale);
+    command.env("LC_CTYPE", &locale);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
 

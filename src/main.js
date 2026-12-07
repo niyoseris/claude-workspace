@@ -1285,6 +1285,14 @@ function createTerminalTab(tab) {
   pane.addEventListener("keydown", blockShiftEnter, true);
   pane.addEventListener("keypress", blockShiftEnter, true);
 
+  // macOS bazı kaynaklarda NFD üretir; panoya NFC olarak yaz.
+  pane.addEventListener("copy", (event) => {
+    const selection = tab.terminal.getSelection();
+    if (!selection || !event.clipboardData) return;
+    event.clipboardData.setData("text/plain", selection.normalize("NFC"));
+    event.preventDefault();
+  });
+
   terminal.onData((data) => {
     if (!tab.ended) invoke("pty_write", { id: tab.id, data }).catch(() => {});
   });
