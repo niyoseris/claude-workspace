@@ -13,7 +13,7 @@ macOS için Claude Code başlatıcısı. Kayıtlı klasörlerden (workspace) Cla
 - **Shift+Enter** yeni satır, Enter gönderir.
 - **Görev bildirimi:** Claude bir turu bitirdiğinde Dock ikonunda rozet + zıplama, sekme üstünde “görev tamamlandı” şeridi ve sekmede ✓ işareti gösterilir.
 - **Effort görünürlüğü:** her sekmede ve session satırında effort rozeti (`low…max`, `ultracode`); session dosyasındaki `effort` alanından okunur, session'a dönünce o effort seçilir.
-- **Düşünme seviyesi:** seçenekler seçili modelin Ollama `thinking.values` listesinden gelir (`false`, `low`, `high`, `max` gibi) + `otomatik` + `ultracode`; seviye Claude Code'a `--effort` olarak geçer. `kapalı` seçilirse `CLAUDE_CODE_DISABLE_THINKING=1`, `MAX_THINKING_TOKENS=0` ve settings'te `alwaysThinkingEnabled:false` uygulanır.
+- **Düşünme seviyesi:** seçenekler seçili modelin Ollama `thinking.values` listesinden gelir (`false`, `low`, `high`, `max` gibi) + `otomatik` + `ultracode`; seviye Claude Code'a `--effort` olarak geçer. `kapalı` seçilirse `CLAUDE_CODE_DISABLE_THINKING=1`, `MAX_THINKING_TOKENS=0` ve settings'te `alwaysThinkingEnabled:false`, `maxThinkingTokens:0`, `thinking:"disabled"`, `thinkingDisplay:"omitted"` uygulanır.
 - **Kullanım istatistikleri:** her session satırında toplam token, düşünme tokenı/süresi ve aktif süre; tooltip'te giriş/çıkış/cache kırılımı.
 - **Süreçler:** sağ paneldeki “Süreçler” sekmesi aktif oturumun süreç ağacını (PID, komut, durum, CPU, RSS, süre) 2 saniyede bir yeniler.
 - **UTF-8 terminal:** PTY `LANG`/`LC_ALL`/`LC_CTYPE=en_US.UTF-8` ile açılır; terminalden kopyalanan metin panoya NFC normalize edilerek yazılır (Türkçe karakterler).
@@ -110,7 +110,7 @@ ollama launch claude --yes --model <model> -- --effort <effort> [--resume <sessi
 - Session silme/düzenleme yok; dosyalar Claude Code'a aittir. Taşıma yalnızca uygulamanın gördüğü oturumlar içindir; başka bir terminalde açık session'ı taşımak dosyayı bozabilir.
 - Süreç ağacı yalnızca aktif sekmenin PTY kökünden türeyen süreçleri gösterir; başka terminalde başlatılan oturumlar görünmez.
 - Effort, Claude Code'un session JSONL'ine yazdığı `effort` alanından okunur; alan yoksa “—” gösterilir.
-- Düşünme seviyesi değişikliği açık oturumda **Apply** ile `/effort` olarak gönderilir; düşünmeyi tamamen açma/kapama yalnızca yeni veya resume edilen oturumda uygulanır.
+- Düşünme seviyesi değişikliği açık oturumda **Apply** ile `/effort` olarak gönderilir; düşünmeyi tamamen açma/kapama yalnızca yeni oturumda uygulanır. Resume, araç çubuğundaki güncel seçimi kullanır; session satırındaki kayıtlı effort yalnızca bilgi amaçlıdır.
 - Düşünme tokenı sağlayıcı tarafından bildirilmezse (ör. Ollama/DeepSeek) satırda token yerine düşünme süresi gösterilir; tooltip “sağlayıcı bildirmedi” der.
 - İstatistikler `~/.claude/projects` JSONL'inden okunur; dosya mtime/size değişmedikçe bellek önbelleğinden gelir. İlk tarama büyük geçmişte birkaç saniye sürebilir.
 - Süre, istek başlangıcı ile son yanıt arasındaki model süresidir; kullanıcı düşünme/okuma süresi hariçtir.

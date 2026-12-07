@@ -1571,10 +1571,8 @@ function resumeSession(session) {
     switchTab(live.id);
     return;
   }
-  let choice = "auto";
-  if (session.stats?.thinkingMode === "off") choice = "off";
-  else if (session.effort) choice = session.effort;
-  setThinkingChoice(choice);
+  // Kullanıcının araç çubuğunda seçtiği düşünme seviyesi geçerlidir; session
+  // satırındaki kayıtlı effort yalnızca bilgi olarak gösterilir.
   startSession(session.id);
 }
 

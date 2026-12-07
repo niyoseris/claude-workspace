@@ -136,6 +136,8 @@ exit 0
     if thinking_off {
         settings["alwaysThinkingEnabled"] = serde_json::Value::Bool(false);
         settings["maxThinkingTokens"] = serde_json::Value::from(0);
+        settings["thinking"] = serde_json::Value::String("disabled".to_string());
+        settings["thinkingDisplay"] = serde_json::Value::String("omitted".to_string());
     }
     let path = base.join(format!("settings-{session_id}.json"));
     let payload =
@@ -542,6 +544,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(settings["alwaysThinkingEnabled"], serde_json::Value::Bool(false));
         assert_eq!(settings["maxThinkingTokens"], serde_json::Value::from(0));
+        assert_eq!(settings["thinking"], serde_json::Value::String("disabled".into()));
         let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
