@@ -19,6 +19,7 @@ pub fn run() {
             store::debug_log,
             store::smoke_mode,
             models::list_models,
+            models::model_thinking,
             sessions::list_sessions,
             sessions::move_session,
             files::list_dir,

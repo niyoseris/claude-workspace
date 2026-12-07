@@ -212,6 +212,44 @@ fn fetch_models() -> ModelsResponse {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingInfo {
+    pub values: Vec<Value>,
+    pub default: Option<Value>,
+}
+
+#[tauri::command]
+pub async fn model_thinking(model: String) -> Result<ThinkingInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|error| error.to_string())?;
+        let response = client
+            .post("http://127.0.0.1:11434/api/show")
+            .json(&serde_json::json!({ "model": model }))
+            .send()
+            .map_err(|error| error.to_string())?;
+        let value: Value = response
+            .error_for_status()
+            .map_err(|error| error.to_string())?
+            .json()
+            .map_err(|error| error.to_string())?;
+        let thinking = value.get("thinking");
+        Ok(ThinkingInfo {
+            values: thinking
+                .and_then(|value| value.get("values"))
+                .and_then(|value| value.as_array())
+                .cloned()
+                .unwrap_or_default(),
+            default: thinking.and_then(|value| value.get("default")).cloned(),
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn list_models() -> ModelsResponse {
     tauri::async_runtime::spawn_blocking(fetch_models)

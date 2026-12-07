@@ -83,16 +83,24 @@ pub struct TaskState {
 /// Writes the shared event hook and returns a per-session Claude Code settings
 /// file. The hook appends the session id when the agent finishes a turn; the
 /// app turns that into a Dock badge and an in-app banner.
-fn write_task_hook_settings(app: &AppHandle, session_id: &str) -> Result<PathBuf, String> {
+fn write_task_hook_settings(
+    app: &AppHandle,
+    session_id: &str,
+    thinking_off: bool,
+) -> Result<PathBuf, String> {
     let base = app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?
         .join("hooks");
-    write_task_hook_settings_to(&base, session_id)
+    write_task_hook_settings_to(&base, session_id, thinking_off)
 }
 
-fn write_task_hook_settings_to(base: &Path, session_id: &str) -> Result<PathBuf, String> {
+fn write_task_hook_settings_to(
+    base: &Path,
+    session_id: &str,
+    thinking_off: bool,
+) -> Result<PathBuf, String> {
     fs::create_dir_all(base).map_err(|error| error.to_string())?;
     let _ = fs::remove_file(base.join("notify.applescript"));
 
@@ -124,6 +132,11 @@ exit 0
             ]
         }
     });
+    let mut settings = settings;
+    if thinking_off {
+        settings["alwaysThinkingEnabled"] = serde_json::Value::Bool(false);
+        settings["maxThinkingTokens"] = serde_json::Value::from(0);
+    }
     let path = base.join(format!("settings-{session_id}.json"));
     let payload =
         serde_json::to_string_pretty(&settings).map_err(|error| error.to_string())?;
@@ -382,7 +395,7 @@ pub fn pty_spawn(
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
 
-    let settings_path = write_task_hook_settings(&app, &id).ok();
+    let settings_path = write_task_hook_settings(&app, &id, thinking_off).ok();
 
     command.arg("launch");
     command.arg("claude");
@@ -524,9 +537,11 @@ mod tests {
     fn writes_task_hook_settings_and_event() {
         let base = std::env::temp_dir().join(format!("cw-task-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        let path = write_task_hook_settings_to(&base, "session-1").unwrap();
+        let path = write_task_hook_settings_to(&base, "session-1", true).unwrap();
         let settings: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(settings["alwaysThinkingEnabled"], serde_json::Value::Bool(false));
+        assert_eq!(settings["maxThinkingTokens"], serde_json::Value::from(0));
         let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();

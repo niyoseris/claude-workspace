@@ -463,6 +463,7 @@ async function loadModels() {
     input.value = appState.lastModel || DEFAULT_MODEL;
     $("#model-warning").textContent = response?.warning || "";
     log(`models: ${models.length}${response?.warning ? ` (${response.warning})` : ""}`);
+    await loadModelThinking(input.value);
   } catch (error) {
     input.value = appState.lastModel || DEFAULT_MODEL;
     $("#model-warning").textContent = `Model listesi alınamadı: ${error}`;
@@ -471,7 +472,98 @@ async function loadModels() {
       option.value = name;
       options.append(option);
     }
+    await loadModelThinking(input.value);
   }
+}
+
+let modelThinkingDefault = DEFAULT_EFFORT;
+
+function setThinkingChoice(choice) {
+  const select = $("#thinking-select");
+  if ([...select.options].some((option) => option.value === choice)) {
+    select.value = choice;
+  } else {
+    select.value = "auto";
+  }
+}
+
+function resolveThinkingChoice(choice) {
+  const fallback =
+    typeof modelThinkingDefault === "string" &&
+    modelThinkingDefault !== "true" &&
+    modelThinkingDefault !== "false"
+      ? modelThinkingDefault
+      : DEFAULT_EFFORT;
+  if (choice === "off") return { thinking: "off", effort: fallback };
+  if (
+    choice === "auto" ||
+    choice === "true" ||
+    choice === undefined ||
+    choice === null ||
+    choice === ""
+  ) {
+    return { thinking: "auto", effort: fallback };
+  }
+  if (choice === "ultracode") return { thinking: "auto", effort: "ultracode" };
+  return { thinking: "auto", effort: choice };
+}
+
+async function loadModelThinking(model) {
+  const select = $("#thinking-select");
+  const current = select.value || "auto";
+  let values = [];
+  let defaultLevel = null;
+
+  try {
+    const info = await invoke("model_thinking", { model });
+    values = Array.isArray(info?.values) ? info.values : [];
+    defaultLevel = info?.default ?? null;
+  } catch {
+    values = ["low", "medium", "high", "xhigh", "max"];
+    defaultLevel = "high";
+  }
+
+  modelThinkingDefault = defaultLevel;
+  const options = [
+    {
+      value: "auto",
+      label: `otomatik${
+        typeof defaultLevel === "string" ? ` (${defaultLevel})` : ""
+      }`,
+    },
+    { value: "off", label: "kapalı" },
+  ];
+  const seen = new Set(["auto", "off"]);
+
+  for (const value of values) {
+    if (value === false) continue;
+    if (value === true) {
+      if (!seen.has("true")) {
+        options.push({ value: "true", label: "açık" });
+        seen.add("true");
+      }
+      continue;
+    }
+    if (typeof value !== "string") continue;
+    const level = value.trim();
+    if (!level || seen.has(level)) continue;
+    options.push({ value: level, label: level });
+    seen.add(level);
+  }
+
+  if (!seen.has("ultracode")) {
+    options.push({ value: "ultracode", label: "ultracode" });
+  }
+
+  select.replaceChildren(
+    ...options.map((option) => {
+      const element = document.createElement("option");
+      element.value = option.value;
+      element.textContent = option.label;
+      return element;
+    })
+  );
+  setThinkingChoice(current);
 }
 
 function fallbackModels() {
@@ -1147,9 +1239,9 @@ async function applyToActiveSession() {
   }
 
   const model = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
-  const effort = $("#effort-select").value || DEFAULT_EFFORT;
-  const thinking = $("#thinking-select").value || DEFAULT_THINKING;
-  const thinkingChanged = thinking !== (tab.thinking || DEFAULT_THINKING);
+  const thinkingChoice = $("#thinking-select").value || "auto";
+  const { thinking, effort } = resolveThinkingChoice(thinkingChoice);
+  const thinkingChanged = thinking !== (tab.thinking || "auto");
   const commands = [];
   if (model !== tab.model) commands.push(`/model ${model}`);
   if (effort !== tab.effort) commands.push(`/effort ${effort}`);
@@ -1171,8 +1263,10 @@ async function applyToActiveSession() {
     }
     tab.model = model;
     tab.effort = effort;
+    if (!thinkingChanged) tab.thinkingChoice = thinkingChoice;
     appState.lastModel = model;
     appState.lastEffort = effort;
+    appState.lastThinking = thinkingChoice;
     scheduleSave();
     renderTabs();
     renderSessions();
@@ -1284,8 +1378,9 @@ async function switchTab(id, focus = true, switchWorkspace = true) {
   }
   $("#terminal-empty").classList.add("hidden");
   $("#model-input").value = tab.model;
-  $("#effort-select").value = tab.effort;
-  $("#thinking-select").value = tab.thinking || DEFAULT_THINKING;
+  setThinkingChoice(
+    tab.thinkingChoice || (tab.thinking === "off" ? "off" : tab.effort) || "auto"
+  );
   renderTabs();
   renderSessions();
   renderTaskBanner();
@@ -1408,12 +1503,12 @@ async function startSession(resumeId = null) {
   }
 
   const model = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
-  const effort = $("#effort-select").value || DEFAULT_EFFORT;
-  const thinking = $("#thinking-select").value || DEFAULT_THINKING;
+  const thinkingChoice = $("#thinking-select").value || "auto";
+  const { thinking, effort } = resolveThinkingChoice(thinkingChoice);
 
   appState.lastModel = model;
   appState.lastEffort = effort;
-  appState.lastThinking = thinking;
+  appState.lastThinking = thinkingChoice;
   scheduleSave();
 
   const tab = {
@@ -1423,6 +1518,7 @@ async function startSession(resumeId = null) {
     model,
     effort,
     thinking,
+    thinkingChoice,
     resumeId,
     ended: false,
     exitCode: null,
@@ -1475,19 +1571,10 @@ function resumeSession(session) {
     switchTab(live.id);
     return;
   }
-  if (session.effort) {
-    const select = $("#effort-select");
-    if ([...select.options].some((option) => option.value === session.effort)) {
-      select.value = session.effort;
-    }
-  }
-  const thinking = session.stats?.thinkingMode;
-  if (thinking) {
-    const select = $("#thinking-select");
-    if ([...select.options].some((option) => option.value === thinking)) {
-      select.value = thinking;
-    }
-  }
+  let choice = "auto";
+  if (session.stats?.thinkingMode === "off") choice = "off";
+  else if (session.effort) choice = session.effort;
+  setThinkingChoice(choice);
   startSession(session.id);
 }
 
@@ -1596,18 +1683,20 @@ async function bindEvents() {
     });
   });
 
-  $("#model-input").addEventListener("change", () => {
-    appState.lastModel = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
-    scheduleSave();
-  });
-
-  $("#effort-select").addEventListener("change", () => {
-    appState.lastEffort = $("#effort-select").value || DEFAULT_EFFORT;
+  $("#model-input").addEventListener("change", async () => {
+    const model = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
+    appState.lastModel = model;
+    await loadModelThinking(model);
+    const choice = $("#thinking-select").value || "auto";
+    appState.lastThinking = choice;
+    appState.lastEffort = resolveThinkingChoice(choice).effort;
     scheduleSave();
   });
 
   $("#thinking-select").addEventListener("change", () => {
-    appState.lastThinking = $("#thinking-select").value || DEFAULT_THINKING;
+    const choice = $("#thinking-select").value || "auto";
+    appState.lastThinking = choice;
+    appState.lastEffort = resolveThinkingChoice(choice).effort;
     scheduleSave();
   });
 
@@ -1696,8 +1785,6 @@ async function boot() {
     setStatus(`Ayarlar yüklenemedi: ${error}`);
   }
 
-  $("#effort-select").value = appState.lastEffort || DEFAULT_EFFORT;
-  $("#thinking-select").value = appState.lastThinking || DEFAULT_THINKING;
   renderWorkspaces();
   renderHeader();
   renderTabs();
@@ -1715,6 +1802,8 @@ async function boot() {
   }
 
   await loadModels();
+  setThinkingChoice(appState.lastThinking || "auto");
+  appState.lastEffort = resolveThinkingChoice($("#thinking-select").value).effort;
   fitTerminal(activeTab());
   log("boot: done");
 

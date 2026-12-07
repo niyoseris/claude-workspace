@@ -284,6 +284,7 @@ button { cursor: pointer; }
 }
 .field input { width: 236px; }
 .field select { width: 92px; padding-right: 5px; }
+.field-thinking select { width: 150px; }
 .field input:focus, .field select:focus {
   outline: none;
   border-color: #7fb88b;
