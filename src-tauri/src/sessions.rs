@@ -1,9 +1,27 @@
+use chrono::DateTime;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStats {
+    pub requests: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub thinking_tokens: u64,
+    pub total_tokens: u64,
+    pub thinking_ms: u64,
+    pub active_ms: u64,
+    pub thinking_mode: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +33,7 @@ pub struct SessionInfo {
     pub cwd: String,
     pub size: u64,
     pub effort: Option<String>,
+    pub stats: SessionStats,
 }
 
 /// Claude Code stores a project's sessions under a directory named after the
@@ -107,6 +126,206 @@ fn record_effort(record: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+struct CachedStats {
+    modified: i64,
+    size: u64,
+    stats: SessionStats,
+}
+
+fn stats_cache() -> &'static Mutex<HashMap<PathBuf, CachedStats>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedStats>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parse_timestamp(value: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|timestamp| timestamp.timestamp_millis())
+}
+
+/// Reads the whole session once, but only parses lines that can carry usage or
+/// timing data. Results are cached by path + mtime + size.
+fn compute_stats(path: &Path) -> SessionStats {
+    let mut stats = SessionStats::default();
+    let Ok(file) = File::open(path) else {
+        return stats;
+    };
+
+    let mut request_at: HashMap<String, i64> = HashMap::new();
+    let mut response_at: HashMap<String, i64> = HashMap::new();
+    let mut seen_usage: HashSet<String> = HashSet::new();
+    let mut seen_thinking: HashSet<String> = HashSet::new();
+    let mut first_at: Option<i64> = None;
+    let mut last_at: Option<i64> = None;
+
+    for (line_number, line) in BufReader::new(file).lines().enumerate() {
+        let Ok(line) = line else { break };
+        if line.len() > 8_000_000 {
+            continue;
+        }
+        if !(line.contains("\"usage\"")
+            || line.contains("\"api-request\"")
+            || line.contains("\"thinkingDurationMs\"")
+            || line.contains("\"thinking\""))
+        {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+
+        let timestamp = record
+            .get("timestamp")
+            .and_then(|value| value.as_str())
+            .and_then(parse_timestamp);
+        if let Some(value) = timestamp {
+            first_at = Some(first_at.map_or(value, |old| old.min(value)));
+            last_at = Some(last_at.map_or(value, |old| old.max(value)));
+        }
+
+        match record.get("type").and_then(|value| value.as_str()) {
+            Some("api-request") => {
+                if let (Some(id), Some(value)) = (
+                    record.get("id").and_then(|value| value.as_str()),
+                    timestamp,
+                ) {
+                    request_at.insert(id.to_string(), value);
+                }
+                if stats.thinking_mode.is_none() {
+                    if let Some(params) = record.get("params") {
+                        stats.thinking_mode = Some(
+                            match params.get("thinking") {
+                                None | Some(Value::Null) => "off",
+                                Some(_) => "auto",
+                            }
+                            .to_string(),
+                        );
+                    }
+                }
+            }
+            Some("assistant") => {
+                let message = record.get("message");
+                if let (Some(request_ref), Some(value)) = (
+                    record.get("requestRef").and_then(|value| value.as_str()),
+                    timestamp,
+                ) {
+                    response_at
+                        .entry(request_ref.to_string())
+                        .and_modify(|old| {
+                            if value > *old {
+                                *old = value;
+                            }
+                        })
+                        .or_insert(value);
+                }
+
+                if let Some(usage) = message.and_then(|value| value.get("usage")) {
+                    let key = message
+                        .and_then(|value| value.get("id"))
+                        .and_then(|value| value.as_str())
+                        .or_else(|| record.get("uuid").and_then(|value| value.as_str()))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("usage-{line_number}"));
+                    if seen_usage.insert(key) {
+                        stats.input_tokens += usage
+                            .get("input_tokens")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(0);
+                        stats.output_tokens += usage
+                            .get("output_tokens")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(0);
+                        stats.cache_read_tokens += usage
+                            .get("cache_read_input_tokens")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(0);
+                        stats.cache_creation_tokens += usage
+                            .get("cache_creation_input_tokens")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(0);
+                        stats.thinking_tokens += usage
+                            .get("output_tokens_details")
+                            .and_then(|value| value.get("thinking_tokens"))
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(0);
+                    }
+                }
+
+                if let Some(duration) = record
+                    .get("thinkingDurationMs")
+                    .and_then(|value| value.as_u64())
+                {
+                    let key = message
+                        .and_then(|value| value.get("id"))
+                        .and_then(|value| value.as_str())
+                        .or_else(|| record.get("uuid").and_then(|value| value.as_str()))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("thinking-{line_number}"));
+                    if seen_thinking.insert(key) {
+                        stats.thinking_ms += duration;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    stats.total_tokens = stats.input_tokens
+        + stats.output_tokens
+        + stats.cache_read_tokens
+        + stats.cache_creation_tokens;
+    stats.requests = request_at.len() as u32;
+
+    let mut active_ms = 0_i64;
+    for (id, start) in &request_at {
+        if let Some(end) = response_at.get(id) {
+            if *end > *start {
+                active_ms += *end - *start;
+            }
+        }
+    }
+    if active_ms > 0 {
+        stats.active_ms = active_ms as u64;
+    } else if let (Some(first), Some(last)) = (first_at, last_at) {
+        if last > first {
+            stats.active_ms = (last - first) as u64;
+        }
+    }
+
+    stats
+}
+
+fn stats_for(path: &Path, metadata: &fs::Metadata) -> SessionStats {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+        .map(|value| value.as_millis() as i64)
+        .unwrap_or(0);
+    let size = metadata.len();
+
+    if let Ok(cache) = stats_cache().lock() {
+        if let Some(entry) = cache.get(path) {
+            if entry.modified == modified && entry.size == size {
+                return entry.stats.clone();
+            }
+        }
+    }
+
+    let stats = compute_stats(path);
+    if let Ok(mut cache) = stats_cache().lock() {
+        cache.insert(
+            path.to_path_buf(),
+            CachedStats {
+                modified,
+                size,
+                stats: stats.clone(),
+            },
+        );
+    }
+    stats
+}
+
 fn read_session(path: &Path, workspace_filter: Option<&str>) -> Option<SessionInfo> {
     let metadata = fs::metadata(path).ok()?;
     let last_active = metadata
@@ -116,6 +335,7 @@ fn read_session(path: &Path, workspace_filter: Option<&str>) -> Option<SessionIn
         .ok()?
         .as_millis() as i64;
     let size = metadata.len();
+    let stats = stats_for(path, &metadata);
     let file = File::open(path).ok()?;
 
     let mut cwd: Option<String> = None;
@@ -175,6 +395,7 @@ fn read_session(path: &Path, workspace_filter: Option<&str>) -> Option<SessionIn
         cwd,
         size,
         effort,
+        stats,
     })
 }
 
@@ -447,6 +668,87 @@ mod tests {
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().contains(".jsonl.bak.")));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn computes_session_stats() {
+        let base = std::env::temp_dir().join(format!("cw-stats-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let file = base.join("stats.jsonl");
+        let content = [
+            serde_json::json!({
+                "type": "api-request",
+                "id": "r1",
+                "timestamp": "2026-12-07T12:00:00.000Z",
+                "params": {"thinking": {"type": "adaptive"}}
+            }),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-12-07T12:00:02.000Z",
+                "requestRef": "r1",
+                "message": {
+                    "id": "m1",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 20,
+                        "cache_read_input_tokens": 50,
+                        "cache_creation_input_tokens": 10,
+                        "output_tokens_details": {"thinking_tokens": 7}
+                    }
+                },
+                "thinkingDurationMs": 1500
+            }),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-12-07T12:00:02.000Z",
+                "requestRef": "r1",
+                "message": {
+                    "id": "m1",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 20,
+                        "cache_read_input_tokens": 50,
+                        "cache_creation_input_tokens": 10,
+                        "output_tokens_details": {"thinking_tokens": 7}
+                    }
+                },
+                "thinkingDurationMs": 1500
+            }),
+            serde_json::json!({
+                "type": "api-request",
+                "id": "r2",
+                "timestamp": "2026-12-07T12:00:04.000Z",
+                "params": {"thinking": {"type": "adaptive"}}
+            }),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-12-07T12:00:05.000Z",
+                "requestRef": "r2",
+                "message": {
+                    "id": "m2",
+                    "usage": {
+                        "input_tokens": 5,
+                        "output_tokens": 2,
+                        "output_tokens_details": {"thinking_tokens": 0}
+                    }
+                }
+            })
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        fs::write(&file, content).unwrap();
+
+        let stats = compute_stats(&file);
+        assert_eq!(stats.requests, 2);
+        assert_eq!(stats.total_tokens, 187);
+        assert_eq!(stats.thinking_tokens, 7);
+        assert_eq!(stats.thinking_ms, 1500);
+        assert_eq!(stats.active_ms, 3000);
+        assert_eq!(stats.thinking_mode.as_deref(), Some("auto"));
         let _ = fs::remove_dir_all(&base);
     }
 

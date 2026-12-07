@@ -23,6 +23,8 @@ pub struct AppState {
     #[serde(default)]
     pub last_effort: Option<String>,
     #[serde(default)]
+    pub last_thinking: Option<String>,
+    #[serde(default)]
     pub last_workspace_id: Option<String>,
 }
 

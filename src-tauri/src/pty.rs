@@ -324,6 +324,7 @@ pub fn pty_spawn(
     workspace: String,
     model: String,
     effort: String,
+    thinking: String,
     resume: Option<String>,
     cols: u16,
     rows: u16,
@@ -369,6 +370,15 @@ pub fn pty_spawn(
     command.env("LANG", &locale);
     command.env("LC_ALL", &locale);
     command.env("LC_CTYPE", &locale);
+    let thinking_off = thinking.trim().eq_ignore_ascii_case("off");
+    command.env(
+        "CLAUDE_CODE_DISABLE_THINKING",
+        if thinking_off { "1" } else { "" },
+    );
+    command.env(
+        "MAX_THINKING_TOKENS",
+        if thinking_off { "0" } else { "" },
+    );
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
 

@@ -850,6 +850,27 @@ button { cursor: pointer; }
   text-transform: uppercase;
 }
 .session-effort.unknown { color: var(--faint); border-style: dashed; }
+.session-thinking {
+  margin-left: 2px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #fdf3d8;
+  color: #7a5800;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+.session-stats {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .live-dot {
   display: inline-block;
   width: 6px;

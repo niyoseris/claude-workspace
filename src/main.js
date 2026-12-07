@@ -23,6 +23,7 @@ log("module loaded");
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash:cloud";
 const DEFAULT_EFFORT = "high";
+const DEFAULT_THINKING = "auto";
 
 const TERM_THEME = {
   background: "#ffffff",
@@ -52,6 +53,7 @@ let appState = {
   workspaces: [],
   lastModel: null,
   lastEffort: DEFAULT_EFFORT,
+  lastThinking: DEFAULT_THINKING,
   lastWorkspaceId: null,
 };
 let selectedId = null;
@@ -156,6 +158,7 @@ function normalizeState(raw) {
     workspaces: Array.isArray(state.workspaces) ? state.workspaces : [],
     lastModel: state.lastModel || null,
     lastEffort: state.lastEffort || DEFAULT_EFFORT,
+    lastThinking: state.lastThinking || DEFAULT_THINKING,
     lastWorkspaceId: state.lastWorkspaceId || null,
   };
 }
@@ -511,6 +514,21 @@ function relativeTime(ms) {
   return new Intl.DateTimeFormat("tr-TR", { day: "2-digit", month: "short" }).format(new Date(ms));
 }
 
+function formatTokens(value) {
+  const number = Number(value) || 0;
+  if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(1)}m`;
+  if (number >= 1000) return `${(number / 1000).toFixed(1)}k`;
+  return String(number);
+}
+
+function formatDuration(ms) {
+  const value = Number(ms) || 0;
+  if (value < 60_000) return `${(value / 1000).toFixed(1)} sn`;
+  const minutes = Math.floor(value / 60_000);
+  const seconds = Math.round((value % 60_000) / 1000);
+  return `${minutes} dk ${seconds} sn`;
+}
+
 function liveTabForSession(sessionId) {
   return tabList().find((tab) => tab.resumeId === sessionId && !tab.ended) || null;
 }
@@ -649,7 +667,39 @@ function renderSessions() {
     effortBadge.title = effort ? `Effort: ${effort}` : "Effort bilinmiyor";
     meta.append(effortBadge);
 
+    const stats = session.stats;
+    const thinkingMode = sessionTab?.thinking || stats?.thinkingMode;
+    if (thinkingMode === "off") {
+      const thinkingBadge = document.createElement("span");
+      thinkingBadge.className = "session-thinking";
+      thinkingBadge.textContent = "düşünme kapalı";
+      meta.append(thinkingBadge);
+    }
+
     item.append(title, meta);
+
+    if (stats && stats.requests) {
+      const thinkingText =
+        thinkingMode === "off"
+          ? "düşünme kapalı"
+          : stats.thinkingTokens > 0
+            ? `${formatTokens(stats.thinkingTokens)} düşünme`
+            : stats.thinkingMs > 0
+              ? `düşünme ${formatDuration(stats.thinkingMs)}`
+              : "düşünme yok";
+      const statsLine = document.createElement("span");
+      statsLine.className = "session-stats";
+      statsLine.textContent = `${formatTokens(stats.totalTokens)} token · ${thinkingText} · ${formatDuration(
+        stats.activeMs
+      )}`;
+      statsLine.title =
+        `giriş ${stats.inputTokens} · çıkış ${stats.outputTokens} · ` +
+        `cache okuma ${stats.cacheReadTokens} · cache yazma ${stats.cacheCreationTokens} · ` +
+        `düşünme tokenı ${
+          stats.thinkingTokens > 0 ? stats.thinkingTokens : "sağlayıcı bildirmedi"
+        } / ${formatDuration(stats.thinkingMs)} · ${stats.requests} istek`;
+      item.append(statsLine);
+    }
     list.append(item);
   }
 }
@@ -1098,11 +1148,17 @@ async function applyToActiveSession() {
 
   const model = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
   const effort = $("#effort-select").value || DEFAULT_EFFORT;
+  const thinking = $("#thinking-select").value || DEFAULT_THINKING;
+  const thinkingChanged = thinking !== (tab.thinking || DEFAULT_THINKING);
   const commands = [];
   if (model !== tab.model) commands.push(`/model ${model}`);
   if (effort !== tab.effort) commands.push(`/effort ${effort}`);
   if (commands.length === 0) {
-    setStatus("Model ve effort zaten aynı.");
+    setStatus(
+      thinkingChanged
+        ? "Düşünme modu yalnızca yeni oturumda uygulanır."
+        : "Model ve effort zaten aynı."
+    );
     return;
   }
 
@@ -1123,7 +1179,11 @@ async function applyToActiveSession() {
     updateStatus();
     updateApplyButton();
     tab.terminal.focus();
-    setStatus(`Aktif oturuma gönderildi: ${commands.join(" · ")}`);
+    setStatus(
+      `Aktif oturuma gönderildi: ${commands.join(" · ")}${
+        thinkingChanged ? " · düşünme yeni oturumda" : ""
+      }`
+    );
   } catch (error) {
     setStatus(`Komut gönderilemedi: ${error}`);
   }
@@ -1144,9 +1204,9 @@ function renderTabs() {
       (tab.unread ? " completed" : "");
     item.setAttribute("role", "tab");
     item.setAttribute("aria-selected", tab.id === activeTabId ? "true" : "false");
-    item.title = `${tab.workspaceName}\n${tab.model} · effort=${tab.effort}${
-      tab.resumeId ? `\nresume: ${tab.resumeId}` : ""
-    }`;
+    item.title = `${tab.workspaceName}\n${tab.model} · effort=${tab.effort} · thinking=${
+      tab.thinking || DEFAULT_THINKING
+    }${tab.resumeId ? `\nresume: ${tab.resumeId}` : ""}`;
 
     const main = document.createElement("button");
     main.type = "button";
@@ -1225,6 +1285,7 @@ async function switchTab(id, focus = true, switchWorkspace = true) {
   $("#terminal-empty").classList.add("hidden");
   $("#model-input").value = tab.model;
   $("#effort-select").value = tab.effort;
+  $("#thinking-select").value = tab.thinking || DEFAULT_THINKING;
   renderTabs();
   renderSessions();
   renderTaskBanner();
@@ -1324,7 +1385,7 @@ function disposeTab(tab) {
 function printLaunchBanner(tab) {
   const suffix = tab.resumeId ? `  ·  resume ${tab.resumeId.slice(0, 8)}` : "";
   tab.terminal.writeln(
-    `\x1b[38;5;28m▶ ${tab.workspaceName}\x1b[0m  \x1b[38;5;244m${tab.model}  ·  effort=${tab.effort}${suffix}\x1b[0m`
+    `\x1b[38;5;28m▶ ${tab.workspaceName}\x1b[0m  \x1b[38;5;244m${tab.model}  ·  effort=${tab.effort}  ·  think=${tab.thinking}${suffix}\x1b[0m`
   );
   tab.terminal.writeln("\x1b[38;5;250m" + "─".repeat(72) + "\x1b[0m");
 }
@@ -1348,9 +1409,11 @@ async function startSession(resumeId = null) {
 
   const model = ($("#model-input").value || "").trim() || DEFAULT_MODEL;
   const effort = $("#effort-select").value || DEFAULT_EFFORT;
+  const thinking = $("#thinking-select").value || DEFAULT_THINKING;
 
   appState.lastModel = model;
   appState.lastEffort = effort;
+  appState.lastThinking = thinking;
   scheduleSave();
 
   const tab = {
@@ -1359,6 +1422,7 @@ async function startSession(resumeId = null) {
     workspaceName: workspace.name,
     model,
     effort,
+    thinking,
     resumeId,
     ended: false,
     exitCode: null,
@@ -1373,12 +1437,13 @@ async function startSession(resumeId = null) {
   fitTerminal(tab);
 
   try {
-    log(`pty spawn: model=${model} effort=${effort} resume=${resumeId ? "yes" : "no"}`);
+    log(`pty spawn: model=${model} effort=${effort} thinking=${thinking} resume=${resumeId ? "yes" : "no"}`);
     await invoke("pty_spawn", {
       id: tab.id,
       workspace: workspace.path,
       model,
       effort,
+      thinking,
       resume: resumeId,
       cols: tab.terminal.cols,
       rows: tab.terminal.rows,
@@ -1414,6 +1479,13 @@ function resumeSession(session) {
     const select = $("#effort-select");
     if ([...select.options].some((option) => option.value === session.effort)) {
       select.value = session.effort;
+    }
+  }
+  const thinking = session.stats?.thinkingMode;
+  if (thinking) {
+    const select = $("#thinking-select");
+    if ([...select.options].some((option) => option.value === thinking)) {
+      select.value = thinking;
     }
   }
   startSession(session.id);
@@ -1534,6 +1606,11 @@ async function bindEvents() {
     scheduleSave();
   });
 
+  $("#thinking-select").addEventListener("change", () => {
+    appState.lastThinking = $("#thinking-select").value || DEFAULT_THINKING;
+    scheduleSave();
+  });
+
   document.addEventListener("keydown", (event) => {
     if (event.metaKey && event.key.toLowerCase() === "n") {
       event.preventDefault();
@@ -1620,6 +1697,7 @@ async function boot() {
   }
 
   $("#effort-select").value = appState.lastEffort || DEFAULT_EFFORT;
+  $("#thinking-select").value = appState.lastThinking || DEFAULT_THINKING;
   renderWorkspaces();
   renderHeader();
   renderTabs();
