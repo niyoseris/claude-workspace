@@ -52,6 +52,41 @@ fn ollama_bin() -> String {
     "ollama".to_string()
 }
 
+fn claude_bin() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    for candidate in [
+        format!("{home}/.local/bin/claude"),
+        "/usr/local/bin/claude".to_string(),
+        "/opt/homebrew/bin/claude".to_string(),
+    ] {
+        if Path::new(&candidate).exists() {
+            return candidate;
+        }
+    }
+    "claude".to_string()
+}
+
+fn write_claude_wrapper(app: &AppHandle, session_id: &str, proxy_port: u16) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("wrappers")
+        .join(session_id);
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let script = dir.join("claude");
+    let base_url = format!("http://127.0.0.1:{proxy_port}/off/{session_id}");
+    let body = format!(
+        "#!/bin/sh\nANTHROPIC_BASE_URL={} exec {} \"$@\"\n",
+        shell_quote(&base_url),
+        shell_quote(&claude_bin())
+    );
+    fs::write(&script, body).map_err(|error| error.to_string())?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+        .map_err(|error| error.to_string())?;
+    Ok(dir)
+}
+
 fn path_environment() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     format!(
@@ -380,12 +415,22 @@ pub fn pty_spawn(
     for (key, value) in std::env::vars() {
         command.env(key, value);
     }
-    command.env("PATH", path_environment());
     let locale = utf8_locale();
     command.env("LANG", &locale);
     command.env("LC_ALL", &locale);
     command.env("LC_CTYPE", &locale);
     let thinking_off = thinking.trim().eq_ignore_ascii_case("off");
+    let wrapper_dir = if thinking_off {
+        crate::proxy::proxy_port()
+            .and_then(|port| write_claude_wrapper(&app, &id, port).ok())
+    } else {
+        None
+    };
+    let path_value = match wrapper_dir.as_ref() {
+        Some(dir) => format!("{}:{}", dir.display(), path_environment()),
+        None => path_environment(),
+    };
+    command.env("PATH", path_value);
     command.env(
         "CLAUDE_CODE_DISABLE_THINKING",
         if thinking_off { "1" } else { "" },
@@ -446,6 +491,7 @@ pub fn pty_spawn(
     let event_app = app.clone();
     let event_id = id.clone();
     let settings_cleanup = settings_path;
+    let wrapper_cleanup = wrapper_dir;
     std::thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
         loop {
@@ -467,6 +513,9 @@ pub fn pty_spawn(
         let code = child.wait().ok().map(|status| status.exit_code() as i32);
         if let Some(path) = settings_cleanup {
             let _ = fs::remove_file(path);
+        }
+        if let Some(dir) = wrapper_cleanup {
+            let _ = fs::remove_dir_all(dir);
         }
         if let Some(managed) = event_app.try_state::<PtyState>() {
             if let Ok(mut sessions) = managed.sessions.lock() {

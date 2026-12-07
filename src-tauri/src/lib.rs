@@ -1,5 +1,6 @@
 mod files;
 mod models;
+mod proxy;
 mod pty;
 mod sessions;
 mod store;
@@ -10,6 +11,7 @@ pub fn run() {
         .manage(pty::PtyState::default())
         .manage(pty::TaskState::default())
         .setup(|app| {
+            let _ = proxy::start_proxy();
             pty::start_task_event_watcher(app.handle().clone());
             Ok(())
         })
